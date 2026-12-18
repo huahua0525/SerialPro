@@ -2,6 +2,7 @@
 #include "ui/monitor.h"
 #include <QtTest>
 #include <QComboBox>
+#include <QAbstractItemView>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QLineEdit>
@@ -62,7 +63,9 @@ private slots:
     }
     void layout() {
         QApplication::setStyle("Fusion");
-        Window w;
+        QTemporaryDir logs;
+        QVERIFY(logs.isValid());
+        Window w(logs.path());
         w.setAttribute(Qt::WA_DontShowOnScreen);
         w.show();
         QTest::qWait(100);
@@ -77,6 +80,16 @@ private slots:
             }
             if (box->findText("串口 ↔ UDP") >= 0) box->setCurrentIndex(2);
             if (box->findText("固定长度") >= 0) {
+                auto popup = box->view()->window();
+                QVERIFY(popup != &w);
+                popup->setAttribute(Qt::WA_DontShowOnScreen);
+                box->showPopup();
+                QTest::qWait(80);
+                auto snapshot = popup->grab().toImage();
+                QVERIFY(snapshot.save("dropdown.png"));
+                for (int y=0; y<snapshot.height(); ++y)
+                    QVERIFY(snapshot.pixelColor(4,y).lightness() < 140);
+                box->hidePopup();
                 box->setCurrentText("包头包尾");
                 QCOMPARE(box->currentIndex(),4);
             }

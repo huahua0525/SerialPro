@@ -2,6 +2,7 @@
 #include "transport/bridge.h"
 #include "storage/journal.h"
 #include <QWidget>
+#include <future>
 
 class Monitor;
 class QComboBox;
@@ -14,7 +15,7 @@ class QFormLayout;
 
 class Window : public QWidget {
 public:
-    Window();
+    explicit Window(const QString &logs);
     ~Window() override;
 private:
     struct PortFields {
@@ -28,6 +29,7 @@ private:
     bool applyFrame();
     void showError(const QString &message);
     void checkJournal();
+    void maintainLogs();
     Bridge bridge;
     Journal journal;
     Monitor *monitor;
@@ -39,5 +41,7 @@ private:
     QPushButton *connectButton, *sendButton;
     QCheckBox *automatic, *logging;
     QString directory;
+    QDateTime lastCleanup;
+    std::future<QString> cleanup;
     bool active = false, recording = false;
 };

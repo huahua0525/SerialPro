@@ -5,10 +5,57 @@
 #include <QSerialPortInfo>
 
 namespace {
+class ChoiceDelegate : public QStyledItemDelegate {
+public:
+    explicit ChoiceDelegate(QComboBox *parent) : QStyledItemDelegate(parent), box(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        auto size = QStyledItemDelegate::sizeHint(option,index);
+        return {size.width() + 36, qMax(32,size.height()+10)};
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const bool current = index.row() == box->currentIndex();
+        const bool hovering = option.state.testFlag(QStyle::State_Selected);
+        const auto row = option.rect.adjusted(3,1,-3,-1);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        if (current || hovering) {
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(current ? "#23463e" : "#2b3545"));
+            p->drawRoundedRect(row,5,5);
+        }
+        const QColor ink(current ? "#87efcc" : "#e2eaf6");
+        p->setPen(ink);
+        const auto label = row.adjusted(9,0,current ? -25 : -6,0);
+        p->drawText(label,Qt::AlignVCenter | Qt::AlignLeft,
+                    option.fontMetrics.elidedText(index.data().toString(),Qt::ElideRight,label.width()));
+        if (current) {
+            const auto origin = QPoint(row.right()-15,row.center().y());
+            const QPoint tick[] = {origin+QPoint(-5,0),origin+QPoint(-2,3),origin+QPoint(5,-4)};
+            p->setPen(QPen(ink,1.7,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            p->drawPolyline(tick,3);
+        }
+        p->restore();
+    }
+
+private:
+    QComboBox *box;
+};
+
 QComboBox *choices(const QStringList &items)
 {
     auto box = new QComboBox;
-    box->setView(new QListView);
+    auto list = new QListView;
+    list->setFrameShape(QFrame::NoFrame);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    box->setView(list);
+    box->setItemDelegate(new ChoiceDelegate(box));
+    auto popup = list->window();
+    popup->setObjectName("choicePopup");
+    popup->setStyleSheet("QFrame#choicePopup { background:#1b222d; border:none; }");
     box->addItems(items);
     box->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     return box;
@@ -95,7 +142,7 @@ Port Window::PortFields::read() const
     return p;
 }
 
-Window::Window()
+Window::Window(const QString &logs) : directory(logs)
 {
 #ifdef Q_OS_WIN
     setFont(QFont("Microsoft YaHei UI"));
@@ -134,7 +181,6 @@ Window::Window()
     header->addWidget(state);
     header->addWidget(target);
     header->addStretch();
-    directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs";
     logState = new QLabel;
     logState->setObjectName("muted");
     header->addWidget(logState);
@@ -314,8 +360,10 @@ Window::Window()
     auto poll = new QTimer(this);
     connect(poll,&QTimer::timeout,this,[this] {
         if (!active) scan();
+        maintainLogs();
         checkJournal();
     });
+    maintainLogs();
     poll->start(1200);
     scan();
 }
@@ -356,6 +404,19 @@ void Window::showError(const QString &message)
     notice->setVisible(!message.isEmpty());
     notice->setText(message);
     notice->setToolTip(message);
+}
+
+void Window::maintainLogs()
+{
+    if (cleanup.valid()) {
+        if (cleanup.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        auto error = cleanup.get();
+        if (!error.isEmpty()) showError(error);
+    }
+    const auto now = QDateTime::currentDateTime();
+    if (lastCleanup.date() == now.date() && lastCleanup.time().hour() == now.time().hour()) return;
+    lastCleanup = now;
+    cleanup = std::async(std::launch::async,Journal::removeExpired,directory,now);
 }
 
 void Window::checkJournal()
@@ -423,12 +484,10 @@ void Window::toggle()
     showError({});
     logState->clear();
     if (logging->isChecked()) {
-        QString file = directory + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") +
-                       "-" + port.name + ".jsonl";
-        if (!QDir().mkpath(directory) || !journal.open(file))
+        if (!journal.open(directory,port.name,QDateTime::currentDateTime()))
             return showError("无法创建日志文件 " + journal.error());
         logState->setText("●  记录中");
-        logState->setToolTip(file);
+        logState->setToolTip(directory + " · 每小时分目录，滚动保留一个月");
         recording = true;
     }
     monitor->reset();

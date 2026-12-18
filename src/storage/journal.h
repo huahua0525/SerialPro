@@ -8,13 +8,14 @@
 class Journal {
 public:
     ~Journal() { close(); }
-    bool open(const QString &path);
+    bool open(const QString &directory, const QString &port, const QDateTime &start);
+    static QString removeExpired(const QString &directory, const QDateTime &now);
     bool append(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint);
     QString error();
     void close();
 private:
     struct Record { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
-    void run(QString path);
+    void run(QString directory, QString port, QDateTime start);
     std::mutex mutex;
     std::condition_variable changed;
     std::thread writer;

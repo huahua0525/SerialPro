@@ -158,10 +158,12 @@ private slots:
     void journal() {
         QTemporaryDir dir;
         Journal j;
-        auto path = dir.filePath("test.jsonl");
+        QVERIFY(dir.isValid());
+        const QDateTime time(QDate(2026,12,18),QTime(12,41));
+        auto path = dir.filePath("2026-12-18/12/SerialPro-COM201.jsonl");
         for (int i=0;i<2;++i) {
-            QVERIFY(j.open(path));
-            QVERIFY(j.append(QDateTime::currentDateTime(),"RX",QByteArray::fromHex("00ff0a"),"COM201"));
+            QVERIFY(j.open(dir.path(),"COM201",time));
+            QVERIFY(j.append(time,"RX",QByteArray::fromHex("00ff0a"),"COM201"));
             j.close();
         }
         QFile f(path);
@@ -173,17 +175,59 @@ private slots:
         }
         QVERIFY(f.atEnd());
     }
+    void rotateAndExpire() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Journal j;
+        const QDateTime first(QDate(2024,2,29),QTime(22,59,59));
+        QVERIFY(j.open(dir.path(),"COM9",first));
+        QVERIFY(j.append(first,"RX","A","COM9"));
+        QVERIFY(j.append(first.addSecs(1),"RX","B","COM9"));
+        QVERIFY(j.append(first.addSecs(3601),"RX","C","COM9"));
+        j.close();
+        QVERIFY(j.error().isEmpty());
+        auto a = dir.filePath("2024-02-29/22/SerialPro-COM9.jsonl");
+        auto b = dir.filePath("2024-02-29/23/SerialPro-COM9.jsonl");
+        auto c = dir.filePath("2024-03-01/00/SerialPro-COM9.jsonl");
+        auto payload = [](const QString &path) {
+            QFile f(path);
+            if (!f.open(QFile::ReadOnly)) return QString();
+            return QJsonDocument::fromJson(f.readAll())["hex"].toString();
+        };
+        QCOMPARE(payload(a),"41");
+        QCOMPARE(payload(b),"42");
+        QCOMPARE(payload(c),"43");
+        QFile other(dir.filePath("2024-02-29/22/notes.jsonl"));
+        QVERIFY(other.open(QFile::WriteOnly));
+        other.close();
+        QFile legacy(dir.filePath("20240101-010203-000-COM9.jsonl"));
+        QVERIFY(legacy.open(QFile::WriteOnly));
+        QVERIFY(legacy.setFileTime(first.addDays(-10),QFile::FileModificationTime));
+        legacy.close();
+        QVERIFY(Journal::removeExpired(dir.path(),QDateTime(QDate(2024,3,31),QTime(22,30))).isEmpty());
+        QVERIFY(!QFile::exists(a));
+        QVERIFY(!legacy.exists());
+        QVERIFY(other.exists());
+        QVERIFY(QFile::exists(b));
+        QVERIFY(QFile::exists(c));
+        QVERIFY(Journal::removeExpired(dir.path(),QDateTime(QDate(2024,4,1),QTime(0,0))).isEmpty());
+        QVERIFY(!QFile::exists(b));
+        QVERIFY(!QDir(dir.filePath("2024-03-01")).exists());
+        QVERIFY(other.exists());
+    }
     void burstLog() {
         QTemporaryDir dir;
         Journal j;
-        auto path = dir.filePath("burst.jsonl");
-        QVERIFY(j.open(path));
+        QVERIFY(dir.isValid());
+        const QDateTime time(QDate(2026,12,18),QTime(12,41));
+        auto path = dir.filePath("2026-12-18/12/SerialPro-COM201.jsonl");
+        QVERIFY(j.open(dir.path(),"COM201",time));
         QElapsedTimer timer;
         timer.start();
         QByteArray bytes(1024,'x');
         for (int i=0; i<8192; ++i) {
             bytes.replace(0,4,QByteArray::number(i).rightJustified(4,'0'));
-            QVERIFY(j.append(QDateTime::currentDateTime(),"RX",bytes,"COM201"));
+            QVERIFY(j.append(time,"RX",bytes,"COM201"));
         }
         j.close();
         qInfo() << "8 MiB log including drain (ms)" << timer.elapsed();
