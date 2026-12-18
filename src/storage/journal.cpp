@@ -5,6 +5,8 @@
 #include <QUrl>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <map>
+#include <algorithm>
 
 namespace {
 bool linked(const QFileInfo &entry)
@@ -12,17 +14,54 @@ bool linked(const QFileInfo &entry)
     return entry.isSymLink() || entry.isJunction();
 }
 
-QString openHour(QFile &file, const QString &root, const QString &name, const QDateTime &time)
+QString prepareHour(const QString &root, const QDateTime &time, QDir &hour)
 {
     QDir day(QDir(root).filePath(time.date().toString(Qt::ISODate)));
-    QDir hour(day.filePath(time.time().toString("HH")));
-    const auto path = hour.filePath(name);
-    if (linked(QFileInfo(root)) || linked(QFileInfo(day.path())) || linked(QFileInfo(hour.path())) || linked(QFileInfo(path)))
-        return "日志路径包含链接 " + path;
+    hour = QDir(day.filePath(time.time().toString("HH")));
+    if (linked(QFileInfo(root)) || linked(QFileInfo(day.path())) || linked(QFileInfo(hour.path())))
+        return "日志路径包含链接 " + hour.path();
     if (!hour.mkpath(".")) return "无法创建日志目录 " + hour.path();
+    return {};
+}
+
+QString openFile(QFile &file, const QDir &hour, const QString &name)
+{
+    const auto path = hour.filePath(name);
+    if (linked(QFileInfo(path))) return "日志路径包含链接 " + path;
     file.setFileName(path);
     if (!file.open(QIODevice::Append | QIODevice::WriteOnly)) return file.errorString();
     return {};
+}
+
+struct Output {
+    QFile file;
+    QByteArray buffer;
+
+    bool writeBuffer()
+    {
+        if (!buffer.isEmpty() && file.write(buffer) != buffer.size()) return false;
+        buffer.resize(0);
+        return true;
+    }
+};
+
+void appendText(QByteArray &buffer, const QDateTime &time, const QString &direction,
+                const QString &endpoint, const QByteArray &bytes)
+{
+    const bool readable = bytes.isValidUtf8() && std::none_of(bytes.cbegin(),bytes.cend(),[](unsigned char c) {
+        return c == 127 || (c < 32 && c != '\r' && c != '\n' && c != '\t');
+    });
+    const bool sent = direction == "TX" || direction == "OUT";
+    buffer += time.toString("[yyyy-MM-dd HH:mm:ss.zzz]# ").toUtf8();
+    buffer += direction.toUtf8();
+    buffer += readable ? " UTF-8/" : " HEX/";
+    buffer += QByteArray::number(bytes.size());
+    buffer += sent ? " to " : " from ";
+    buffer += endpoint.toUtf8();
+    buffer += sent ? " >>>\r\n" : " <<<\r\n";
+    buffer += readable ? bytes : bytes.toHex(' ').toUpper();
+    if (!buffer.endsWith('\n')) buffer += "\r\n";
+    buffer += "\r\n";
 }
 }
 
@@ -34,7 +73,7 @@ QString Journal::removeExpired(const QString &directory, const QDateTime &now)
     const auto cutoff = now.addMonths(-1);
     const auto folders = QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks;
     const auto files = QDir::Files | QDir::NoSymLinks;
-    const QRegularExpression logName(R"(^SerialPro-[A-Za-z0-9._~%-]+\.jsonl$)");
+    const QRegularExpression logName(R"(^SerialPro-[A-Za-z0-9._~%-]+(?:\.(?:jsonl|txt)|-(?:RX|TX|IN|OUT|RAW)\.bin)$)");
     const QRegularExpression legacy(R"(^\d{8}-\d{6}-\d{3}-.+\.jsonl$)");
     QString error;
     auto removeLog = [&error](const QFileInfo &info) {
@@ -57,7 +96,7 @@ QString Journal::removeExpired(const QString &directory, const QDateTime &now)
             if (!time.isValid() || linked(hour)) continue;
             if (date == cutoff.date() && time.hour() > cutoff.time().hour()) continue;
             QDir logs(hour.absoluteFilePath());
-            for (const auto &entry : logs.entryInfoList({"SerialPro-*.jsonl"},files))
+            for (const auto &entry : logs.entryInfoList({"SerialPro-*"},files))
                 if (logName.match(entry.fileName()).hasMatch()) removeLog(entry);
             dates.rmdir(hour.fileName()); // Only succeeds for an empty directory.
         }
@@ -66,13 +105,13 @@ QString Journal::removeExpired(const QString &directory, const QDateTime &now)
     return error;
 }
 
-bool Journal::open(const QString &directory, const QString &port, const QDateTime &start)
+bool Journal::open(const QString &directory, const QString &port, const QDateTime &start, Format format)
 {
     close();
     std::unique_lock lock(mutex);
     ready = stopping = false;
     failure.clear();
-    writer = std::thread(&Journal::run, this, directory, port, start);
+    writer = std::thread(&Journal::run, this, directory, port, start, format);
     changed.wait(lock, [this] { return ready; });
     return failure.isEmpty();
 }
@@ -112,22 +151,27 @@ void Journal::close()
     queued = 0;
 }
 
-void Journal::run(QString directory, QString port, QDateTime start)
+void Journal::run(QString directory, QString port, QDateTime start, Format format)
 {
-    const auto name = "SerialPro-" + QString::fromLatin1(QUrl::toPercentEncoding(port)) + ".jsonl";
+    const auto stem = "SerialPro-" + QString::fromLatin1(QUrl::toPercentEncoding(port));
+    const auto name = format == Format::Text ? stem + ".txt" : stem + ".jsonl";
     auto current = start;
-    QFile file;
+    std::map<QString,Output> outputs;
     std::unique_lock lock(mutex);
-    failure = openHour(file,directory,name,current);
+    QDir hour;
+    failure = prepareHour(directory,start,hour);
+    if (failure.isEmpty() && format != Format::Binary)
+        failure = openFile(outputs[name].file,hour,name);
     ready = true;
     changed.notify_one();
     if (!failure.isEmpty()) return;
     QList<Record> batch;
-    QByteArray buffer;
-    auto writeBuffer = [&] {
-        if (!buffer.isEmpty() && file.write(buffer) != buffer.size()) return false;
-        buffer.resize(0);
-        return true;
+    auto flush = [&]() -> QString {
+        for (auto &pair : outputs) {
+            auto &output = pair.second;
+            if (!output.writeBuffer() || !output.file.flush()) return output.file.errorString();
+        }
+        return {};
     };
     while (true) {
         changed.wait_for(lock, std::chrono::milliseconds(200),
@@ -142,25 +186,39 @@ void Journal::run(QString directory, QString port, QDateTime start)
         QString error;
         for (const auto &r : std::as_const(batch)) {
             if (r.time.date() != current.date() || r.time.time().hour() != current.time().hour()) {
-                if (!writeBuffer() || !file.flush()) {
-                    error = file.errorString();
-                    break;
-                }
-                file.close();
+                error = flush();
+                if (!error.isEmpty()) break;
+                outputs.clear();
                 current = r.time;
-                error = openHour(file,directory,name,current);
+                error = prepareHour(directory,current,hour);
                 if (!error.isEmpty()) break;
             }
-            QJsonObject entry{{"time", r.time.toString(Qt::ISODateWithMs)},
-                              {"direction", r.direction}, {"endpoint", r.endpoint}, {"hex", QString::fromLatin1(r.bytes.toHex())}};
-            buffer += QJsonDocument(entry).toJson(QJsonDocument::Compact);
-            buffer += '\n';
-            if (buffer.size() >= 262144 && !writeBuffer()) {
-                error = file.errorString();
+            auto &output = outputs[format == Format::Binary ? r.direction : name];
+            if (!output.file.isOpen()) {
+                auto path = name;
+                if (format == Format::Binary)
+                    path = stem + "-" + QString::fromLatin1(QUrl::toPercentEncoding(r.direction)) + ".bin";
+                error = openFile(output.file,hour,path);
+                if (!error.isEmpty()) break;
+            }
+            auto &buffer = output.buffer;
+            if (format == Format::Binary) {
+                buffer += r.bytes;
+            } else if (format == Format::Text) {
+                appendText(buffer,r.time,r.direction,r.endpoint,r.bytes);
+            } else {
+                QJsonObject entry{{"time", r.time.toString(Qt::ISODateWithMs)},
+                                  {"direction", r.direction}, {"endpoint", r.endpoint},
+                                  {"hex", QString::fromLatin1(r.bytes.toHex())}};
+                buffer += QJsonDocument(entry).toJson(QJsonDocument::Compact);
+                buffer += '\n';
+            }
+            if (buffer.size() >= 262144 && !output.writeBuffer()) {
+                error = output.file.errorString();
                 break;
             }
         }
-        if (error.isEmpty() && (!writeBuffer() || !file.flush())) error = file.errorString();
+        if (error.isEmpty()) error = flush();
         batch.clear();
         lock.lock();
         if (!error.isEmpty()) {

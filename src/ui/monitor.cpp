@@ -12,6 +12,19 @@
 
 namespace {
 class Console : public QPlainTextEdit {
+public:
+    Console()
+    {
+        // Qt normally invalidates only the edited lines, not the centered illustration.
+        connect(this,&QPlainTextEdit::textChanged,this,[this] {
+            const bool empty = document()->isEmpty();
+            if (empty == waiting) return;
+            waiting = empty;
+            viewport()->update();
+        });
+    }
+private:
+    bool waiting = true;
 protected:
     void paintEvent(QPaintEvent *event) override
     {
@@ -173,6 +186,8 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
         ++skipped;
         return;
     }
+    if (rows.isEmpty() && console->document()->isEmpty())
+        QTimer::singleShot(0,this,&Monitor::render);
     queued += bytes.size();
     rows.append({time,direction,bytes,endpoint});
 }

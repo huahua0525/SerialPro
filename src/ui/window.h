@@ -34,7 +34,7 @@ private:
     Journal journal;
     Monitor *monitor;
     QWidget *settings;
-    QComboBox *mode, *frame;
+    QComboBox *mode, *frame, *logFormat;
     QLineEdit *host, *bind, *delimiter, *prefix, *suffix;
     QSpinBox *remote, *local, *size, *timeout;
     QLabel *state, *target, *notice, *logState;

@@ -4,6 +4,8 @@
 #include <QComboBox>
 #include <QAbstractItemView>
 #include <QPlainTextEdit>
+#include <QPaintEvent>
+#include <QCheckBox>
 #include <QPushButton>
 #include <QLineEdit>
 
@@ -11,6 +13,33 @@
 class WindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void waitingOverlay() {
+        struct PaintTracker : QObject {
+            bool center = false;
+            bool eventFilter(QObject *object, QEvent *event) override {
+                if (event->type() == QEvent::Paint &&
+                    static_cast<QPaintEvent *>(event)->region().contains(static_cast<QWidget *>(object)->rect().center()))
+                    center = true;
+                return false;
+            }
+        } tracker;
+        Monitor monitor;
+        monitor.setAttribute(Qt::WA_DontShowOnScreen);
+        monitor.resize(900,550);
+        monitor.show();
+        auto console = monitor.findChild<QPlainTextEdit *>("console");
+        console->viewport()->installEventFilter(&tracker);
+        QTRY_VERIFY(tracker.center);
+        for (int i=0;i<2;++i) {
+            tracker.center = false;
+            monitor.add(QDateTime::currentDateTime(),"TX","1","COM200");
+            QTRY_VERIFY(console->toPlainText().contains("SEND HEX/1 to COM200 >>>"));
+            QTRY_VERIFY(tracker.center);
+            tracker.center = false;
+            monitor.reset();
+            QTRY_VERIFY(tracker.center);
+        }
+    }
     void ansiColors() {
         Monitor m;
         auto console = m.findChild<QPlainTextEdit *>("console");
@@ -71,6 +100,18 @@ private slots:
         QTest::qWait(100);
         QVERIFY(w.grab().save("empty.png"));
         auto boxes = w.findChildren<QComboBox *>();
+        auto format = w.findChild<QComboBox *>("logFormat");
+        QVERIFY(format);
+        QCOMPARE(format->currentText(),"JSONL");
+        QCOMPARE(format->itemText(1),"TXT");
+        QCOMPARE(format->itemText(2),"BIN");
+        for (auto check : w.findChildren<QCheckBox *>()) {
+            if (check->text() != "保存记录") continue;
+            check->setChecked(false);
+            QVERIFY(!format->isEnabled());
+            check->setChecked(true);
+            QVERIFY(format->isEnabled());
+        }
         for (auto box : boxes) {
             if (box->findText("串口 ↔ UDP") >= 0) {
                 for (int i=1; i<=4; ++i) {
@@ -99,6 +140,12 @@ private slots:
         auto monitor = w.findChild<Monitor *>("monitor");
         QVERIFY(monitor);
         auto now = QDateTime::currentDateTime();
+        format->setCurrentText("TXT");
+        monitor->add(now,"TX","1","COM200");
+        QTest::qWait(80);
+        QVERIFY(w.grab().save("first-packet.png"));
+        monitor->reset();
+        format->setCurrentText("JSONL");
         for (auto dir : {"RX","OUT","IN","TX"})
             monitor->add(now,dir,QByteArray::fromHex("AA550100020304FF0D0A"),
                          QString(dir) == "RX" || QString(dir) == "TX" ? "COM9" : "TCP 192.168.1.28:52106");

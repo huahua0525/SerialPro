@@ -215,6 +215,47 @@ private slots:
         QVERIFY(!QDir(dir.filePath("2024-03-01")).exists());
         QVERIFY(other.exists());
     }
+    void journalFormats() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Journal j;
+        const QDateTime start(QDate(2026,12,18),QTime(23,59,59,978));
+        const auto next = start.addMSecs(22);
+        const auto raw = QByteArray::fromHex("000a0dff1b");
+        const auto text = QString("串口").toUtf8();
+        auto read = [](const QString &name) {
+            QFile file(name);
+            if (!file.open(QFile::ReadOnly)) return QByteArray();
+            return file.readAll();
+        };
+        auto stem = dir.filePath("2026-12-18/23/SerialPro-COM200");
+        auto later = dir.filePath("2026-12-19/00/SerialPro-COM200");
+        for (auto format : {Journal::Format::Text,Journal::Format::Binary}) {
+            QVERIFY(j.open(dir.path(),"COM200",start,format));
+            QVERIFY(j.append(start,"TX",text,"COM200"));
+            QVERIFY(j.append(start,"IN",raw,"TCP 127.0.0.1:9000"));
+            QVERIFY(j.append(start,"TX","!","COM200"));
+            QVERIFY(j.append(next,"RX",raw,"COM200"));
+            j.close();
+            QVERIFY(j.error().isEmpty());
+            QVERIFY(j.open(dir.path(),"COM200",next,format));
+            QVERIFY(j.append(next,"RX","*","COM200"));
+            j.close();
+            QVERIFY(j.error().isEmpty());
+        }
+        QCOMPARE(read(stem+"-TX.bin"),text+"!");
+        QCOMPARE(read(stem+"-IN.bin"),raw);
+        QCOMPARE(read(later+"-RX.bin"),raw+"*");
+        QVERIFY(!QFile::exists(stem+"-RX.bin"));
+        auto txt = read(stem+".txt");
+        QVERIFY(txt.startsWith("[2026-12-18 23:59:59.978]# TX UTF-8/6 to COM200 >>>\r\n"+text));
+        QVERIFY(txt.contains("IN HEX/5 from TCP 127.0.0.1:9000 <<<\r\n00 0A 0D FF 1B"));
+        QCOMPARE(read(later+".txt").count("# RX"),2);
+        QVERIFY(Journal::removeExpired(dir.path(),start.addMonths(1)).isEmpty());
+        QVERIFY(!QDir(dir.filePath("2026-12-18")).exists());
+        QCOMPARE(read(later+"-RX.bin"),raw+"*");
+        QVERIFY(QFile::exists(later+".txt"));
+    }
     void burstLog() {
         QTemporaryDir dir;
         Journal j;

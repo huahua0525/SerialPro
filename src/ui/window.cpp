@@ -222,7 +222,12 @@ Window::Window(const QString &logs) : directory(logs)
     config->setSpacing(10);
     config->setContentsMargins(0,0,0,0);
     left->addWidget(settings);
-    primary.setup(section(config,Theme::Port,"串口设置"));
+    auto serialSettings = section(config,Theme::Port,"串口设置");
+    primary.setup(serialSettings);
+    logFormat = choices({"JSONL","TXT","BIN"});
+    logFormat->setObjectName("logFormat");
+    logFormat->setToolTip("JSONL 结构化记录 · TXT 可读文本 · BIN 按方向保存原始字节");
+    serialSettings->addRow("日志格式",logFormat);
     auto route = section(config,Theme::Route,"双向转发");
     mode = choices({"关闭","串口 ↔ 串口","串口 ↔ TCP 服务端","串口 ↔ TCP 客户端","串口 ↔ UDP"});
     route->addRow("模式",mode);
@@ -253,6 +258,7 @@ Window::Window(const QString &logs) : directory(logs)
     logging->setToolTip(directory);
     automatic->setChecked(true);
     logging->setChecked(true);
+    connect(logging,&QCheckBox::toggled,logFormat,&QComboBox::setEnabled);
     auto options = new QHBoxLayout;
     options->addWidget(automatic);
     options->addStretch();
@@ -484,9 +490,9 @@ void Window::toggle()
     showError({});
     logState->clear();
     if (logging->isChecked()) {
-        if (!journal.open(directory,port.name,QDateTime::currentDateTime()))
+        if (!journal.open(directory,port.name,QDateTime::currentDateTime(),Journal::Format(logFormat->currentIndex())))
             return showError("无法创建日志文件 " + journal.error());
-        logState->setText("●  记录中");
+        logState->setText("●  " + logFormat->currentText() + " 记录中");
         logState->setToolTip(directory + " · 每小时分目录，滚动保留一个月");
         recording = true;
     }
