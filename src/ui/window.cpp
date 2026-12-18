@@ -1,5 +1,6 @@
 #include "window.h"
 #include "monitor.h"
+#include "theme.h"
 #include <QtWidgets>
 #include <QSerialPortInfo>
 
@@ -7,6 +8,7 @@ namespace {
 QComboBox *choices(const QStringList &items)
 {
     auto box = new QComboBox;
+    box->setView(new QListView);
     box->addItems(items);
     box->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     return box;
@@ -21,14 +23,29 @@ QSpinBox *number(int min, int max, int value)
     return box;
 }
 
-QFormLayout *section(QVBoxLayout *layout, QString title)
+QFormLayout *section(QVBoxLayout *layout, Theme::Symbol symbol, QString title)
 {
+    if (layout->count()) {
+        auto rule = new QWidget;
+        rule->setObjectName("divider");
+        rule->setFixedHeight(1);
+        layout->addSpacing(4);
+        layout->addWidget(rule);
+        layout->addSpacing(4);
+    }
+    auto row = new QHBoxLayout;
+    auto icon = new QLabel;
+    icon->setPixmap(Theme::icon(symbol).pixmap(18,18));
+    row->addWidget(icon);
     auto heading = new QLabel(title);
     heading->setObjectName("heading");
-    layout->addWidget(heading);
+    row->addWidget(heading);
+    row->addStretch();
+    layout->addLayout(row);
     auto form = new QFormLayout;
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    form->setVerticalSpacing(7);
+    form->setVerticalSpacing(8);
+    form->setHorizontalSpacing(14);
     layout->addLayout(form);
     return form;
 }
@@ -84,75 +101,83 @@ Window::Window()
     setFont(QFont("Microsoft YaHei UI"));
 #endif
     setWindowTitle("SerialPro  ·  串口工作台");
-    resize(1170,810);
-    setMinimumSize(980,640);
-    setStyleSheet(R"(
-        QWidget { background:#f2f5fa; color:#233552; font-size:14px; }
-        #panel, #panel QWidget { background:white; }
-        #panel, QScrollArea { border:none; border-radius:12px; }
-        QLabel#brand { font-size:24px; font-weight:800; color:#1952c9; }
-        QLabel#heading { font-size:15px; font-weight:bold; color:#2157bb; padding:5px 0; }
-        QLabel#stats { color:#47617e; font-weight:bold; }
-        QLabel#notice { color:#b34527; }
-        QComboBox, QSpinBox, QLineEdit, QPlainTextEdit {
-            padding:6px; border:1px solid #d1dbe9; border-radius:6px; background:white;
-            selection-background-color:#386ed3; selection-color:white;
-        }
-        QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled { color:#728299; }
-        QPushButton, #panel QPushButton { padding:8px 14px; border:none; background:#e1e9f7;
-            color:#214885; border-radius:7px; font-weight:bold; }
-        QPushButton:hover, #panel QPushButton:hover { background:#cfdff9; }
-        QPushButton#action { background:#235ee0; color:white; padding:11px 22px; }
-        QPushButton#action:hover { background:#194dc2; }
-        QPushButton#action:disabled { background:#aebed7; }
-        QPlainTextEdit#console { background:#101c30; color:#d4e4fb; padding:14px;
-            border:none; border-radius:12px; font-size:15px; }
-        QCheckBox { spacing:5px; }
-    )");
+    resize(1216,812);
+    setMinimumSize(1020,630);
+    setObjectName("workspace");
+    setWindowIcon(Theme::icon(Theme::Pulse));
+    setStyleSheet(Theme::stylesheet());
     auto root = new QVBoxLayout(this);
-    root->setContentsMargins(22,16,22,18);
-    root->setSpacing(13);
-    auto header = new QHBoxLayout;
-    root->addLayout(header);
+    root->setContentsMargins(0,0,0,0);
+    root->setSpacing(0);
+    auto bar = new QWidget;
+    bar->setObjectName("header");
+    auto header = new QHBoxLayout(bar);
+    header->setContentsMargins(23,14,22,14);
+    header->setSpacing(12);
+    root->addWidget(bar);
+    auto logo = new QLabel;
+    logo->setPixmap(Theme::icon(Theme::Pulse).pixmap(32,32));
+    header->addWidget(logo);
     auto brand = new QLabel("SerialPro");
     brand->setObjectName("brand");
     header->addWidget(brand);
-    header->addSpacing(20);
-    state = new QLabel("●  未连接");
-    target = new QLabel("转发  /  未启用");
+    auto divider = new QWidget;
+    divider->setObjectName("divider");
+    divider->setFixedSize(1,22);
+    header->addSpacing(8);
+    header->addWidget(divider);
+    header->addSpacing(8);
+    state = new QLabel("●   未连接");
+    state->setObjectName("state");
+    target = new QLabel("转发未启用");
+    target->setObjectName("muted");
     header->addWidget(state);
-    header->addSpacing(18);
     header->addWidget(target);
     header->addStretch();
     directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs";
     logState = new QLabel;
+    logState->setObjectName("muted");
     header->addWidget(logState);
     auto folder = new QPushButton("记录目录");
+    folder->setIcon(Theme::icon(Theme::Folder,"#abbcd1"));
     header->addWidget(folder);
+    connectButton = new QPushButton("打开串口");
+    connectButton->setObjectName("action");
+    connectButton->setIcon(Theme::icon(Theme::Power,"#0c3429"));
+    header->addWidget(connectButton);
+    connect(connectButton,&QPushButton::clicked,this,&Window::toggle);
     connect(folder,&QPushButton::clicked,this,[this] {
         if (!QDir().mkpath(directory) || !QDesktopServices::openUrl(QUrl::fromLocalFile(directory)))
             showError("无法打开 " + directory);
     });
     auto body = new QHBoxLayout;
-    body->setSpacing(18);
+    body->setContentsMargins(18,18,18,18);
+    body->setSpacing(16);
     root->addLayout(body,1);
-    auto sidebar = new QVBoxLayout;
-    body->addLayout(sidebar);
+    auto side = new QWidget;
+    side->setObjectName("side");
+    side->setFixedWidth(312);
+    auto sidebar = new QVBoxLayout(side);
+    sidebar->setContentsMargins(1,8,1,8);
+    body->addWidget(side);
     auto scroll = new QScrollArea;
-    scroll->setFixedWidth(330);
+    scroll->viewport()->setAutoFillBackground(false);
     scroll->setWidgetResizable(true);
     sidebar->addWidget(scroll);
     auto panel = new QWidget;
     panel->setObjectName("panel");
     scroll->setWidget(panel);
+    panel->setAutoFillBackground(false);
     auto left = new QVBoxLayout(panel);
-    left->setContentsMargins(16,12,16,16);
+    left->setContentsMargins(17,10,17,12);
+    left->setSpacing(9);
     settings = new QWidget;
     auto config = new QVBoxLayout(settings);
+    config->setSpacing(10);
     config->setContentsMargins(0,0,0,0);
     left->addWidget(settings);
-    primary.setup(section(config,"01    主串口"));
-    auto route = section(config,"02    双向转发");
+    primary.setup(section(config,Theme::Port,"串口设置"));
+    auto route = section(config,Theme::Route,"双向转发");
     mode = choices({"关闭","串口 ↔ 串口","串口 ↔ TCP 服务端","串口 ↔ TCP 客户端","串口 ↔ UDP"});
     route->addRow("模式",mode);
     auto other = new QWidget;
@@ -182,9 +207,13 @@ Window::Window()
     logging->setToolTip(directory);
     automatic->setChecked(true);
     logging->setChecked(true);
-    route->addRow(automatic,logging);
-    auto framing = section(left,"03    接收分包");
-    frame = choices({"即时读取","空闲超时","固定长度","分隔符"});
+    auto options = new QHBoxLayout;
+    options->addWidget(automatic);
+    options->addStretch();
+    options->addWidget(logging);
+    config->insertLayout(2,options);
+    auto framing = section(left,Theme::Frame,"接收分包");
+    frame = choices({"即时读取","空闲超时","固定长度","分隔符","包头包尾"});
     timeout = number(0,60000,20);
     timeout->setSuffix(" ms");
     timeout->setSpecialValueText("禁用超时");
@@ -193,26 +222,42 @@ Window::Window()
     framing->addRow("方式",frame);
     framing->addRow("长度 (B)",size);
     framing->addRow("分隔 HEX",delimiter);
+    prefix = new QLineEdit("AA 55");
+    suffix = new QLineEdit("0D 0A");
+    prefix->setObjectName("prefix");
+    suffix->setObjectName("suffix");
+    prefix->setMaxLength(192);
+    suffix->setMaxLength(192);
+    framing->addRow("包头 HEX",prefix);
+    framing->addRow("包尾 HEX",suffix);
     framing->addRow("空闲时间",timeout);
     auto apply = new QPushButton("应用分包设置");
+    apply->setObjectName("apply");
     framing->addRow(apply);
     auto fields = [this,framing](int index) {
         framing->setRowVisible(size,index == Framer::Length);
         framing->setRowVisible(delimiter,index == Framer::Delimiter);
+        framing->setRowVisible(prefix,index == Framer::Markers);
+        framing->setRowVisible(suffix,index == Framer::Markers);
         framing->setRowVisible(timeout,index != Framer::Immediate);
         timeout->setMinimum(index == Framer::Idle ? 1 : 0);
         timeout->setSpecialValueText(index == Framer::Idle ? "" : "禁用超时");
     };
+    for (auto form : panel->findChildren<QFormLayout *>()) {
+        for (int row=0; row<form->rowCount(); ++row) {
+            if (auto label = form->itemAt(row,QFormLayout::LabelRole))
+                label->widget()->setProperty("fieldLabel",true);
+        }
+    }
     fields(0);
     connect(frame,&QComboBox::currentIndexChanged,this,fields);
+    connect(frame,&QComboBox::activated,this,[scroll,apply] {
+        QTimer::singleShot(0,scroll,[scroll,apply] { scroll->ensureWidgetVisible(apply,0,12); });
+    });
     connect(apply,&QPushButton::clicked,this,&Window::applyFrame);
     left->addStretch();
-    connectButton = new QPushButton("打开串口");
-    connectButton->setObjectName("action");
-    sidebar->addWidget(connectButton);
-    connect(connectButton,&QPushButton::clicked,this,&Window::toggle);
-
     auto right = new QVBoxLayout;
+    right->setSpacing(12);
     body->addLayout(right,1);
     monitor = new Monitor;
     monitor->setObjectName("monitor");
@@ -221,17 +266,28 @@ Window::Window()
     notice->setTextFormat(Qt::PlainText);
     notice->setObjectName("notice");
     notice->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    notice->hide();
     right->addWidget(notice);
+    auto composer = new QWidget;
+    composer->setObjectName("composer");
+    right->addWidget(composer);
+    auto editor = new QVBoxLayout(composer);
+    editor->setContentsMargins(16,10,16,12);
     auto input = new QPlainTextEdit;
-    input->setPlaceholderText("输入待发送数据，按 Ctrl + Enter 发送到主串口");
-    input->setFixedHeight(88);
-    right->addWidget(input);
+    input->setPlaceholderText("输入要发送到主串口的数据…");
+    input->setFixedHeight(60);
+    editor->addWidget(input);
     auto bottom = new QHBoxLayout;
-    right->addLayout(bottom);
+    editor->addLayout(bottom);
     auto asHex = new QCheckBox("HEX 发送");
     bottom->addWidget(asHex);
     bottom->addStretch();
-    sendButton = new QPushButton("发送数据");
+    auto shortcut = new QLabel("Ctrl + Enter");
+    shortcut->setObjectName("muted");
+    bottom->addWidget(shortcut);
+    bottom->addSpacing(8);
+    sendButton = new QPushButton("发送");
+    sendButton->setIcon(Theme::icon(Theme::Send,"#0c3429"));
     sendButton->setObjectName("action");
     sendButton->setEnabled(false);
     sendButton->setShortcut(QKeySequence("Ctrl+Return"));
@@ -250,7 +306,7 @@ Window::Window()
     connect(&bridge,&Bridge::problem,this,&Window::showError);
     connect(&bridge,&Bridge::status,this,[this](QString a,QString b) {
         state->setText("●  " + a);
-        QString style = bridge.online() ? "color:#00866a;font-weight:bold" : "color:#607390";
+        QString style = bridge.online() ? "color:#70e2bd;background:#1e4038" : "color:#a9b7c8";
         if (state->styleSheet() != style) state->setStyleSheet(style);
         target->setText("转发  /  " + b);
         sendButton->setEnabled(bridge.online());
@@ -297,6 +353,7 @@ void Window::scan()
 
 void Window::showError(const QString &message)
 {
+    notice->setVisible(!message.isEmpty());
     notice->setText(message);
     notice->setToolTip(message);
 }
@@ -317,14 +374,23 @@ bool Window::applyFrame()
         showError("请输入有效的 HEX 分隔符");
         return false;
     }
-    bridge.framer.configure(Framer::Mode(frame->currentIndex()),timeout->value(),size->value(),sep);
+    auto method = Framer::Mode(frame->currentIndex());
+    auto head = parseHex(prefix->text());
+    if (method == Framer::Markers) {
+        sep = parseHex(suffix->text());
+        if (head.isEmpty() || sep.isEmpty()) {
+            showError("包头和包尾都需要填写成对的 HEX 字节");
+            return false;
+        }
+    }
+    bridge.framer.configure(method,timeout->value(),size->value(),sep,head);
     showError("分包已应用 · " + frame->currentText());
     return true;
 }
 
 void Window::toggle()
 {
-    notice->clear();
+    showError({});
     if (active) {
         bridge.stop();
         journal.close();
@@ -354,7 +420,7 @@ void Window::toggle()
         QHostAddress(r.host).protocol() != r.bind.protocol()))
         return showError("UDP 目标必须为与绑定地址同版本的 IP");
     if (!applyFrame()) return;
-    notice->clear();
+    showError({});
     logState->clear();
     if (logging->isChecked()) {
         QString file = directory + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") +

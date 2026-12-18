@@ -41,6 +41,29 @@ private slots:
         QTRY_COMPARE(frames.size(),7);
         QCOMPARE(frames,QList<QByteArray>({"now","a\r\n","b\r\n","c","abc","d","xy"}));
     }
+    void markers() {
+        Framer f;
+        QList<QByteArray> frames;
+        QByteArray raw;
+        connect(&f,&Framer::packet,this,[&](QByteArray b){ frames << b; });
+        connect(&f,&Framer::unframed,this,[&](QByteArray b){ raw += b; });
+        f.configure(Framer::Markers,0,0,"END","ABC");
+        f.feed("junkA");
+        f.feed("AB");
+        f.feed("CpayloadE");
+        f.feed("NDABCENDgarbageABCABCE");
+        f.feed("NDABCincomplete");
+        QCOMPARE(frames,QList<QByteArray>({"ABCpayloadEND","ABCEND","ABCABCEND"}));
+        QCOMPARE(raw,"junkAgarbage");
+        f.configure(Framer::Markers,20,0,"##","##");
+        QCOMPARE(raw,"junkAgarbageABCincomplete");
+        f.feed("####");
+        QCOMPARE(frames.last(),"####");
+        f.feed("##timeout");
+        QTRY_VERIFY(raw.endsWith("##timeout"));
+        f.feed("##next##");
+        QCOMPARE(frames.last(),"##next##");
+    }
     void server() {
         Wire wire;
         Bridge b(&wire);
@@ -101,6 +124,19 @@ private slots:
         wire.inject("test");
         QTRY_VERIFY(s.hasPendingDatagrams());
         QCOMPARE(s.receiveDatagram().data(),"test");
+        b.framer.configure(Framer::Markers,0,0,"$","@");
+        QSignalSpy traffic(&b,&Bridge::traffic);
+        wire.inject("junk@a");
+        wire.inject("$@b$@half");
+        b.framer.flush();
+        QTRY_VERIFY(s.hasPendingDatagrams());
+        QCOMPARE(s.receiveDatagram().data(),"@a$");
+        QTRY_VERIFY(s.hasPendingDatagrams());
+        QCOMPARE(s.receiveDatagram().data(),"@b$");
+        QVERIFY(!s.hasPendingDatagrams());
+        QCOMPARE(traffic.size(),6);
+        QCOMPARE(traffic.first().at(0).toString(),"RAW");
+        QCOMPARE(traffic.last().at(1).toByteArray(),"@half");
         b.stop();
     }
     void journal() {

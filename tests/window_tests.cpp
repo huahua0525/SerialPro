@@ -4,6 +4,8 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QPlainTextEdit>
+#include <QPushButton>
+#include <QLineEdit>
 
 
 class WindowTests : public QObject {
@@ -13,8 +15,7 @@ private slots:
         Monitor m;
         auto console = m.findChild<QPlainTextEdit *>("console");
         auto boxes = m.findChildren<QCheckBox *>();
-        for (auto box : boxes)
-            if (box->text() == "HEX") box->setChecked(false);
+        m.findChild<QPushButton *>("textMode")->click();
         auto now = QDateTime::currentDateTime();
         m.add(now,"RX","\x1b[3");
         QTRY_VERIFY(console->toPlainText().contains("RX"));
@@ -46,6 +47,7 @@ private slots:
         w.setAttribute(Qt::WA_DontShowOnScreen);
         w.show();
         QTest::qWait(100);
+        QVERIFY(w.grab().save("empty.png"));
         auto boxes = w.findChildren<QComboBox *>();
         for (auto box : boxes) {
             if (box->findText("串口 ↔ UDP") >= 0) {
@@ -54,13 +56,19 @@ private slots:
                     QCoreApplication::processEvents();
                 }
             }
-            if (box->findText("固定长度") >= 0) box->setCurrentIndex(3);
+            if (box->findText("串口 ↔ UDP") >= 0) box->setCurrentIndex(0);
+            if (box->findText("固定长度") >= 0) {
+                box->setCurrentText("包头包尾");
+                QCOMPARE(box->currentIndex(),4);
+            }
         }
+        QVERIFY(w.findChild<QLineEdit *>("prefix")->isVisible());
+        QVERIFY(w.findChild<QLineEdit *>("suffix")->isVisible());
         auto monitor = w.findChild<Monitor *>("monitor");
         QVERIFY(monitor);
         auto now = QDateTime::currentDateTime();
         for (auto dir : {"RX","OUT","IN","TX"})
-            monitor->add(now,dir,QByteArray::fromHex("AA550100020304FF"));
+            monitor->add(now,dir,QByteArray::fromHex("AA550100020304FF0D0A"));
         QTest::qWait(150);
         auto console = w.findChild<QPlainTextEdit *>("console");
         QVERIFY(console->toPlainText().contains("AA 55"));

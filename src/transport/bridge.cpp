@@ -10,6 +10,9 @@ Bridge::Bridge(QIODevice *device) : source(device ? device : &primary)
     connect(source, &QIODevice::readyRead, this, [this] {
         if (running) framer.feed(source->readAll());
     });
+    connect(&framer, &Framer::unframed, this, [this](const QByteArray &bytes) {
+        emit traffic("RAW", bytes);
+    });
     connect(&framer, &Framer::packet, this, [this](const QByteArray &bytes) {
         emit traffic("RX", bytes);
         forward(bytes);

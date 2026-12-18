@@ -33,7 +33,7 @@ private:
     Monitor *monitor;
     QWidget *settings;
     QComboBox *mode, *frame;
-    QLineEdit *host, *bind, *delimiter;
+    QLineEdit *host, *bind, *delimiter, *prefix, *suffix;
     QSpinBox *remote, *local, *size, *timeout;
     QLabel *state, *target, *notice, *logState;
     QPushButton *connectButton, *sendButton;

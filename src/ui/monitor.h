@@ -6,6 +6,7 @@
 
 class QPlainTextEdit;
 class QCheckBox;
+class QPushButton;
 class QLabel;
 
 class Monitor : public QWidget {
@@ -21,7 +22,8 @@ private:
     std::map<QString,AnsiColor> streams;
     bool displayGap = false;
     QPlainTextEdit *console;
-    QCheckBox *hex, *stamp, *color, *follow, *pause;
+    QCheckBox *stamp, *color, *follow;
+    QPushButton *hex, *pause;
     QLabel *counts;
     qint64 rx = 0, tx = 0, skipped = 0;
     qsizetype queued = 0;
