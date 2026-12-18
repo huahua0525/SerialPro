@@ -82,6 +82,13 @@ QString Theme::stylesheet()
         QPushButton#textMode:checked, QPushButton#hexMode:checked {
             background:#23443e; border-color:#345d52; color:#81e6c4;
         }
+        QPushButton#filter {
+            background:transparent; border:1px solid #384253; color:#9aa9bf;
+            padding:5px 9px; border-radius:6px;
+        }
+        QPushButton#filter:checked { background:#253344; color:#c5dcfa; border-color:#30445b; }
+        QPushButton#filter:hover { border-color:#6b94bb; }
+        QPushButton#filter:disabled { color:#697a90; background:#191f29; border-color:#293240; }
         QPushButton#tool:checked { background:#69472e; }
         QPushButton#tool:hover { background:#303846; }
         QPlainTextEdit { background:transparent; border:none; padding:4px; font-size:14px;

@@ -1,4 +1,4 @@
-﻿#include "journal.h"
+#include "journal.h"
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,18 +14,18 @@ bool Journal::open(const QString &path)
     return failure.isEmpty();
 }
 
-bool Journal::append(const QDateTime &time, const QString &direction, const QByteArray &bytes)
+bool Journal::append(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint)
 {
     std::lock_guard lock(mutex);
     if (!failure.isEmpty() || stopping || !ready) return false;
-    queued += bytes.size() + 128;
+    queued += bytes.size() + 128 + 2 * endpoint.size();
     if (queued > 16 * 1024 * 1024) {
         failure = "日志队列已满，已停止记录";
         stopping = true;
         changed.notify_one();
         return false;
     }
-    pending.append({time, direction, bytes});
+    pending.append({time, direction, bytes, endpoint});
     if (queued >= 65536) changed.notify_one();
     return true;
 }
@@ -73,7 +73,7 @@ void Journal::run(QString path)
         bool ok = true;
         for (const auto &r : std::as_const(batch)) {
             QJsonObject entry{{"time", r.time.toString(Qt::ISODateWithMs)},
-                              {"direction", r.direction}, {"hex", QString::fromLatin1(r.bytes.toHex())}};
+                              {"direction", r.direction}, {"endpoint", r.endpoint}, {"hex", QString::fromLatin1(r.bytes.toHex())}};
             buffer += QJsonDocument(entry).toJson(QJsonDocument::Compact);
             buffer += '\n';
             if (buffer.size() >= 262144) {

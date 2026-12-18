@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <QTextCharFormat>
 #include <QStringConverter>
 
@@ -6,7 +6,7 @@ class QTextCursor;
 
 class AnsiColor {
 public:
-    void insert(QTextCursor &cursor, const QByteArray &bytes, bool enabled);
+    void insert(QTextCursor &cursor, const QByteArray &bytes, bool enabled, const QColor &base);
 private:
     void apply(const QByteArray &parameters);
     QByteArray pending;

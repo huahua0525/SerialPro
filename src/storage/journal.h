@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <QDateTime>
 #include <QList>
 #include <condition_variable>
@@ -9,11 +9,11 @@ class Journal {
 public:
     ~Journal() { close(); }
     bool open(const QString &path);
-    bool append(const QDateTime &time, const QString &direction, const QByteArray &bytes);
+    bool append(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint);
     QString error();
     void close();
 private:
-    struct Record { QDateTime time; QString direction; QByteArray bytes; };
+    struct Record { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
     void run(QString path);
     std::mutex mutex;
     std::condition_variable changed;

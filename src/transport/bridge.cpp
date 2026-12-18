@@ -3,6 +3,21 @@
 #include <algorithm>
 #include <utility>
 
+namespace {
+QString networkEndpoint(const QString &protocol, const QHostAddress &address, quint16 port)
+{
+    bool v4;
+    const auto ip = address.toIPv4Address(&v4);
+    const QString host = v4 ? QHostAddress(ip).toString() : "[" + address.toString() + "]";
+    return protocol + " " + host + ":" + QString::number(port);
+}
+
+QString tcpEndpoint(const QTcpSocket &socket)
+{
+    return networkEndpoint("TCP",socket.peerAddress(),socket.peerPort());
+}
+}
+
 Bridge::Bridge() : Bridge(nullptr) {}
 
 Bridge::Bridge(QIODevice *device) : source(device ? device : &primary)
@@ -11,10 +26,10 @@ Bridge::Bridge(QIODevice *device) : source(device ? device : &primary)
         if (running) framer.feed(source->readAll());
     });
     connect(&framer, &Framer::unframed, this, [this](const QByteArray &bytes) {
-        emit traffic("RAW", bytes);
+        emit traffic("RAW", bytes, config.name);
     });
     connect(&framer, &Framer::packet, this, [this](const QByteArray &bytes) {
-        emit traffic("RX", bytes);
+        emit traffic("RX", bytes, config.name);
         forward(bytes);
     });
     for (auto port : {&primary, &secondary}) {
@@ -32,11 +47,11 @@ Bridge::Bridge(QIODevice *device) : source(device ? device : &primary)
             }
         });
     }
-    connect(&secondary, &QIODevice::readyRead, this, [this] { incoming(secondary.readAll()); });
+    connect(&secondary, &QIODevice::readyRead, this, [this] { incoming(secondary.readAll(),route.port.name); });
     connect(&server, &QTcpServer::newConnection, this, [this] {
         while (auto peer = server.nextPendingConnection()) {
             peers.append(peer);
-            connect(peer, &QTcpSocket::readyRead, this, [this, peer] { incoming(peer->readAll()); });
+            connect(peer, &QTcpSocket::readyRead, this, [this, peer] { incoming(peer->readAll(),tcpEndpoint(*peer)); });
             connect(peer, &QTcpSocket::disconnected, this, [this, peer] {
                 peers.removeOne(peer);
                 peer->deleteLater();
@@ -45,7 +60,7 @@ Bridge::Bridge(QIODevice *device) : source(device ? device : &primary)
             updateStatus();
         }
     });
-    connect(&client, &QTcpSocket::readyRead, this, [this] { incoming(client.readAll()); });
+    connect(&client, &QTcpSocket::readyRead, this, [this] { incoming(client.readAll(),tcpEndpoint(client)); });
     connect(&client, &QTcpSocket::stateChanged, this, [this] { updateStatus(); });
     connect(&client, &QTcpSocket::errorOccurred, this, [this] {
         if (running) emit problem(client.errorString());
@@ -58,7 +73,7 @@ Bridge::Bridge(QIODevice *device) : source(device ? device : &primary)
             auto n = udp.readDatagram(bytes.data(), bytes.size(), &addr, &port);
             if (n < 0) { emit problem(udp.errorString()); break; }
             if (addr.isEqual(QHostAddress(route.host)) && port == route.remote)
-                incoming(bytes.left(n));
+                incoming(bytes.left(n),networkEndpoint("UDP",addr,port));
         }
     });
     connect(&retry, &QTimer::timeout, this, &Bridge::maintain);
@@ -159,23 +174,23 @@ void Bridge::updateStatus()
     emit status(!running ? QString("未连接") : online() ? config.name + " 已连接" : down, state);
 }
 
-void Bridge::transmit(QIODevice *output, const QByteArray &bytes, const QString &label)
+void Bridge::transmit(QIODevice *output, const QByteArray &bytes, const QString &label, const QString &endpoint)
 {
     if (!output->isWritable() || output->bytesToWrite() + bytes.size() > 4 * 1024 * 1024) {
         emit problem(label + " · 未连接或发送队列已满，数据已丢弃");
         return;
     }
     auto n = output->write(bytes);
-    if (n > 0) emit traffic(label, bytes.left(n));
+    if (n > 0) emit traffic(label, bytes.left(n), endpoint);
     if (n != bytes.size()) emit problem(label + " · 写入不完整 " + output->errorString());
 }
 
-void Bridge::send(const QByteArray &bytes) { transmit(source, bytes, "TX"); }
+void Bridge::send(const QByteArray &bytes) { transmit(source, bytes, "TX", config.name); }
 
-void Bridge::incoming(const QByteArray &bytes)
+void Bridge::incoming(const QByteArray &bytes, const QString &endpoint)
 {
     if (!running || bytes.isEmpty()) return;
-    emit traffic("IN", bytes);
+    emit traffic("IN", bytes, endpoint);
     send(bytes);
 }
 
@@ -183,19 +198,19 @@ void Bridge::forward(const QByteArray &bytes)
 {
     switch (route.mode) {
     case Route::None: break;
-    case Route::Serial: transmit(&secondary, bytes, "OUT"); break;
+    case Route::Serial: transmit(&secondary, bytes, "OUT", route.port.name); break;
     case Route::Client:
-        if (client.state() == QAbstractSocket::ConnectedState) transmit(&client, bytes, "OUT");
+        if (client.state() == QAbstractSocket::ConnectedState) transmit(&client, bytes, "OUT", tcpEndpoint(client));
         else emit problem("TCP 未连接，本包未转发");
         break;
     case Route::Server:
         if (peers.isEmpty()) emit problem("暂无客户端，本包未转发");
-        for (auto peer : std::as_const(peers)) transmit(peer, bytes, "OUT");
+        for (auto peer : std::as_const(peers)) transmit(peer, bytes, "OUT", tcpEndpoint(*peer));
         break;
     case Route::Udp:
         if (udp.state() == QAbstractSocket::BoundState &&
             udp.writeDatagram(bytes, QHostAddress(route.host), route.remote) == bytes.size())
-            emit traffic("OUT", bytes);
+            emit traffic("OUT", bytes, networkEndpoint("UDP",QHostAddress(route.host),route.remote));
         else emit problem("UDP 发送失败 · " + udp.errorString());
         break;
     }

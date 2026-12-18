@@ -37,15 +37,15 @@ public:
     // A sequential device can replace the primary UART in integration tests.
     explicit Bridge(QIODevice *device);
 signals:
-    void traffic(QString direction, QByteArray bytes);
+    void traffic(QString direction, QByteArray bytes, QString endpoint);
     void status(QString primary, QString route);
     void problem(QString message);
 private:
     void maintain();
     void updateStatus();
-    void transmit(QIODevice *output, const QByteArray &bytes, const QString &label);
+    void transmit(QIODevice *output, const QByteArray &bytes, const QString &label, const QString &endpoint);
     void forward(const QByteArray &bytes);
-    void incoming(const QByteArray &bytes);
+    void incoming(const QByteArray &bytes, const QString &endpoint);
     void openPort(QSerialPort &port, const Port &settings, const QList<QSerialPortInfo> &ports);
     QSerialPort primary, secondary;
     QIODevice *source;

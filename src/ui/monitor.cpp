@@ -2,7 +2,7 @@
 #include "theme.h"
 #include <QPainter>
 #include <QPlainTextEdit>
-#include <QCheckBox>
+#include <algorithm>
 #include <QBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -57,7 +57,7 @@ Monitor::Monitor()
     layout->setSpacing(0);
     auto tools = new QHBoxLayout;
     tools->setContentsMargins(16,11,10,11);
-    tools->setSpacing(11);
+    tools->setSpacing(7);
     layout->addLayout(tools);
     auto symbol = new QLabel;
     symbol->setPixmap(Theme::icon(Theme::Terminal).pixmap(19,19));
@@ -66,9 +66,11 @@ Monitor::Monitor()
     title->setObjectName("heading");
     tools->addWidget(title);
     tools->addStretch();
-    auto option = [tools](QString label, bool on = true) {
-        auto box = new QCheckBox(label);
-        box->setChecked(on);
+    auto option = [tools](QString label) {
+        auto box = new QPushButton(label);
+        box->setObjectName("filter");
+        box->setCheckable(true);
+        box->setChecked(true);
         tools->addWidget(box);
         return box;
     };
@@ -85,14 +87,19 @@ Monitor::Monitor()
     hex->setObjectName("hexMode");
     hex->setChecked(true);
     tools->addLayout(formats);
+    tools->addSpacing(7);
     stamp = option("时间戳");
     color = option("ANSI 彩色");
-    color->setToolTip("取消 HEX 后按报文中的 ANSI 颜色控制码显示文字");
+    color->setToolTip("切换至文本后按报文中的 ANSI 颜色控制码显示文字");
     color->setEnabled(!hex->isChecked());
-    connect(hex,&QPushButton::toggled,color,&QCheckBox::setDisabled);
+    connect(hex,&QPushButton::toggled,color,&QPushButton::setDisabled);
     connect(hex,&QPushButton::toggled,this,[this] { streams.clear(); });
     auto wrap = option("自动换行");
     follow = option("跟随");
+    auto divider = new QWidget;
+    divider->setFixedSize(1,18);
+    divider->setObjectName("divider");
+    tools->addWidget(divider);
     pause = new QPushButton;
     pause->setCheckable(true);
     pause->setObjectName("tool");
@@ -124,11 +131,10 @@ Monitor::Monitor()
     counts->setObjectName("stats");
     auto status = new QHBoxLayout;
     status->setContentsMargins(17,11,17,11);
-    status->addWidget(counts);
-    status->addStretch();
-    auto legend = new QLabel("IN  转发接收     OUT  转发发送");
-    legend->setObjectName("muted");
-    status->addWidget(legend);
+    status->addWidget(counts,1);
+    routeCounts = new QLabel;
+    routeCounts->setObjectName("muted");
+    status->addWidget(routeCounts);
     layout->addLayout(status);
     connect(clear,&QPushButton::clicked,this,[this] {
         streams.clear();
@@ -136,7 +142,7 @@ Monitor::Monitor()
         rows.clear();
         queued = 0;
     });
-    connect(wrap,&QCheckBox::toggled,this,[this](bool on) {
+    connect(wrap,&QPushButton::toggled,this,[this](bool on) {
         console->setLineWrapMode(on ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     });
     auto refresh = new QTimer(this);
@@ -149,31 +155,39 @@ void Monitor::reset()
 {
     streams.clear();
     counts->clear();
-    rx = tx = skipped = 0;
+    rx = tx = incoming = outgoing = skipped = 0;
     rows.clear();
     queued = 0;
     console->clear();
+    render();
 }
 
-void Monitor::add(const QDateTime &time, const QString &direction, const QByteArray &bytes)
+void Monitor::add(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint)
 {
     if (direction == "RX" || direction == "RAW") rx += bytes.size();
     if (direction == "TX") tx += bytes.size();
+    if (direction == "IN") incoming += bytes.size();
+    if (direction == "OUT") outgoing += bytes.size();
     if (pause->isChecked() || rows.size() >= 200 || queued >= 32768) {
         displayGap = true;
         ++skipped;
         return;
     }
     queued += bytes.size();
-    rows.append({time,direction,bytes});
+    rows.append({time,direction,bytes,endpoint});
 }
 
 void Monitor::render()
 {
-    if (!rows.isEmpty() || displayGap || counts->text().isEmpty())
-        counts->setText(QString("<b style='color:#74dfbd'>↓ RX</b> &nbsp;%1 B &nbsp;&nbsp;&nbsp;&nbsp; "
-                                "<b style='color:#ffca78'>↑ TX</b> &nbsp;%2 B &nbsp;&nbsp;&nbsp;&nbsp; "
-                                "省略 %3 条").arg(rx).arg(tx).arg(skipped));
+    if (!rows.isEmpty() || displayGap || counts->text().isEmpty()) {
+        counts->setText(QString("主串口 &nbsp;&nbsp; <b style='color:#74dfbd'>↓ RX</b> &nbsp;%1 B "
+                                "&nbsp;&nbsp;&nbsp; <b style='color:#91bbff'>↑ TX</b> &nbsp;%2 B")
+                        .arg(rx).arg(tx));
+        routeCounts->setText(QString("转发端 &nbsp;&nbsp; <b style='color:#c6acff'>↓ IN</b> &nbsp;%1 B "
+                                     "&nbsp;&nbsp;&nbsp; <b style='color:#ffca78'>↑ OUT</b> &nbsp;%2 B"
+                                     "&nbsp;&nbsp;&nbsp;&nbsp; 省略 %3 条")
+                             .arg(incoming).arg(outgoing).arg(skipped));
+    }
     if (rows.isEmpty()) {
         if (displayGap) {
             streams.clear();
@@ -187,23 +201,48 @@ void Monitor::render()
     int before = scroll->value();
     cursor.beginEditBlock();
     for (const Row &r : std::as_const(rows)) {
-        if (cursor.position()) cursor.insertBlock();
-        QTextCharFormat format;
-        format.setForeground(QColor("#91a5bf"));
-        if (stamp->isChecked()) cursor.insertText(r.time.toString("HH:mm:ss.zzz  "),format);
-        QString ink = r.direction == "RX" ? "#56e1c3" : r.direction == "TX" ? "#ffca78" :
-                      r.direction == "IN" ? "#c6acff" : r.direction == "RAW" ? "#ef938e" : "#81beff";
-        format.setForeground(QColor(ink));
-        cursor.insertText(r.direction.leftJustified(5),format);
-        auto preview = r.bytes.left(2048);
-        if (hex->isChecked())
-            cursor.insertText(QString::fromLatin1(preview.toHex(' ').toUpper()),format);
-        else
-            streams[r.direction].insert(cursor,preview,color->isChecked());
-        if (r.bytes.size() > preview.size()) {
-            streams.erase(r.direction);
-            cursor.insertText(QString(" … [%1 B]").arg(r.bytes.size()),format);
+        if (cursor.position()) {
+            if (!cursor.atBlockStart()) cursor.insertBlock();
+            cursor.insertBlock();
         }
+        const bool send = r.direction == "TX" || r.direction == "OUT";
+        const QString action = r.direction == "RAW" ? "RAW" : send ? "SEND" : "RECV";
+        const QColor accent(r.direction == "RX" ? "#74dfbd" : r.direction == "TX" ? "#91bbff" :
+                            r.direction == "IN" ? "#c6acff" : r.direction == "OUT" ? "#ffca78" : "#ef938e");
+        const auto preview = r.bytes.left(2048);
+        QString encoding = "HEX";
+        if (!hex->isChecked()) {
+            bool ascii = std::all_of(r.bytes.cbegin(),r.bytes.cend(),[](unsigned char c){ return c < 128; });
+            encoding = ascii ? "ASCII" : "UTF-8";
+        }
+        QTextCharFormat meta;
+        meta.setForeground(QColor("#92a4bb"));
+        meta.setProperty(QTextFormat::FontPixelSize,14);
+        if (stamp->isChecked())
+            cursor.insertText(r.time.toString("[yyyy-MM-dd HH:mm:ss.zzz]"),meta);
+        cursor.insertText("# ",meta);
+        QTextCharFormat highlight = meta;
+        highlight.setForeground(accent);
+        cursor.insertText(action,highlight);
+        cursor.insertText(QString(" %1/%2 %3 ").arg(encoding).arg(r.bytes.size()).arg(send ? "to" : "from"),meta);
+        cursor.insertText(r.endpoint,highlight);
+        cursor.insertText(send ? " >>>" : " <<<",meta);
+        cursor.insertBlock();
+        highlight.clearProperty(QTextFormat::FontPixelSize);
+        if (hex->isChecked()) {
+            cursor.insertText(QString::fromLatin1(preview.toHex(' ').toUpper()),highlight);
+        } else {
+            const QString key = r.direction + "/" + r.endpoint;
+            auto stream = streams.object(key);
+            if (!stream) {
+                stream = new AnsiColor;
+                streams.insert(key,stream);
+            }
+            stream->insert(cursor,preview,color->isChecked(),accent);
+            if (r.bytes.size() > preview.size()) streams.remove(key);
+        }
+        if (r.bytes.size() > preview.size())
+            cursor.insertText(QString(" … [%1 B]").arg(r.bytes.size()),meta);
     }
     cursor.endEditBlock();
     if (displayGap) {

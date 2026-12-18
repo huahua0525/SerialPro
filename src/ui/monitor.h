@@ -1,11 +1,10 @@
 #pragma once
 #include "ansicolor.h"
-#include <map>
+#include <QCache>
 #include <QWidget>
 #include <QDateTime>
 
 class QPlainTextEdit;
-class QCheckBox;
 class QPushButton;
 class QLabel;
 
@@ -13,18 +12,18 @@ class Monitor : public QWidget {
     Q_OBJECT
 public:
     Monitor();
-    void add(const QDateTime &time, const QString &direction, const QByteArray &bytes);
+    void add(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint);
     void reset();
 private:
     void render();
-    struct Row { QDateTime time; QString direction; QByteArray bytes; };
+    struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
     QList<Row> rows;
-    std::map<QString,AnsiColor> streams;
+    QCache<QString,AnsiColor> streams{256};
     bool displayGap = false;
     QPlainTextEdit *console;
-    QCheckBox *stamp, *color, *follow;
+    QPushButton *stamp, *color, *follow;
     QPushButton *hex, *pause;
-    QLabel *counts;
-    qint64 rx = 0, tx = 0, skipped = 0;
+    QLabel *counts, *routeCounts;
+    qint64 rx = 0, tx = 0, incoming = 0, outgoing = 0, skipped = 0;
     qsizetype queued = 0;
 };

@@ -69,7 +69,10 @@ private slots:
         Bridge b(&wire);
         Route r;
         r.mode = Route::Server;
-        b.start({},r,true);
+        Port primary;
+        primary.name = "COM201";
+        b.start(primary,r,true);
+        QSignalSpy events(&b,&Bridge::traffic);
         QTcpSocket a,c;
         for (auto socket : {&a,&c}) {
             socket->connectToHost(QHostAddress::LocalHost,b.localPort());
@@ -81,6 +84,12 @@ private slots:
         for (auto socket : {&a,&c}) {
             QTRY_COMPARE(socket->bytesAvailable(),2);
             QCOMPARE(socket->readAll().toHex(),"00ff");
+            auto endpoint = QString("TCP 127.0.0.1:%1").arg(socket->localPort());
+            QVERIFY(events.contains({QString("IN"),QByteArray("hi"),endpoint}));
+            QVERIFY(events.contains({QString("OUT"),QByteArray::fromHex("00ff"),endpoint}));
+            QVERIFY(events.contains({QString("TX"),QByteArray("hi"),QString("COM201")}));
+            QVERIFY(events.contains({QString("RX"),QByteArray::fromHex("00ff"),QString("COM201")}));
+
         }
         b.stop();
     }
@@ -94,7 +103,9 @@ private slots:
         r.host = "127.0.0.1";
         r.remote = s.serverPort();
         b.start({},r,true);
+        QSignalSpy events(&b,&Bridge::traffic);
         for (int i=1; i<=2; ++i) {
+            events.clear();
             QTRY_VERIFY(s.hasPendingConnections());
             auto socket = s.nextPendingConnection();
             socket->write("x");
@@ -102,6 +113,8 @@ private slots:
             wire.inject("abc");
             QTRY_COMPARE(socket->bytesAvailable(),3);
             QCOMPARE(socket->readAll(),"abc");
+            QCOMPARE(events.first().at(2).toString(),QString("TCP 127.0.0.1:%1").arg(s.serverPort()));
+            QCOMPARE(events.last().at(2),events.first().at(2));
             socket->abort();
         }
         b.stop();
@@ -118,12 +131,15 @@ private slots:
         r.host = "127.0.0.1";
         r.remote = s.localPort();
         b.start({},r,true);
+        QSignalSpy datagrams(&b,&Bridge::traffic);
         other.writeDatagram("bad",QHostAddress::LocalHost,b.localPort());
         s.writeDatagram("ok",QHostAddress::LocalHost,b.localPort());
         QTRY_COMPARE(wire.output,"ok");
         wire.inject("test");
         QTRY_VERIFY(s.hasPendingDatagrams());
         QCOMPARE(s.receiveDatagram().data(),"test");
+        QCOMPARE(datagrams.first().at(2).toString(),QString("UDP 127.0.0.1:%1").arg(s.localPort()));
+        QCOMPARE(datagrams.last().at(2),datagrams.first().at(2));
         b.framer.configure(Framer::Markers,0,0,"$","@");
         QSignalSpy traffic(&b,&Bridge::traffic);
         wire.inject("junk@a");
@@ -145,13 +161,16 @@ private slots:
         auto path = dir.filePath("test.jsonl");
         for (int i=0;i<2;++i) {
             QVERIFY(j.open(path));
-            QVERIFY(j.append(QDateTime::currentDateTime(),"RX",QByteArray::fromHex("00ff0a")));
+            QVERIFY(j.append(QDateTime::currentDateTime(),"RX",QByteArray::fromHex("00ff0a"),"COM201"));
             j.close();
         }
         QFile f(path);
         QVERIFY(f.open(QFile::ReadOnly));
-        for (int i=0;i<2;++i)
-            QCOMPARE(QJsonDocument::fromJson(f.readLine())["hex"].toString(),"00ff0a");
+        for (int i=0;i<2;++i) {
+            auto entry = QJsonDocument::fromJson(f.readLine());
+            QCOMPARE(entry["hex"].toString(),"00ff0a");
+            QCOMPARE(entry["endpoint"].toString(),"COM201");
+        }
         QVERIFY(f.atEnd());
     }
     void burstLog() {
@@ -164,7 +183,7 @@ private slots:
         QByteArray bytes(1024,'x');
         for (int i=0; i<8192; ++i) {
             bytes.replace(0,4,QByteArray::number(i).rightJustified(4,'0'));
-            QVERIFY(j.append(QDateTime::currentDateTime(),"RX",bytes));
+            QVERIFY(j.append(QDateTime::currentDateTime(),"RX",bytes,"COM201"));
         }
         j.close();
         qInfo() << "8 MiB log including drain (ms)" << timer.elapsed();

@@ -1,4 +1,4 @@
-﻿#include "ansicolor.h"
+#include "ansicolor.h"
 #include <QTextCursor>
 
 namespace {
@@ -56,7 +56,7 @@ void AnsiColor::apply(const QByteArray &parameters)
     }
 }
 
-void AnsiColor::insert(QTextCursor &cursor, const QByteArray &bytes, bool enabled)
+void AnsiColor::insert(QTextCursor &cursor, const QByteArray &bytes, bool enabled, const QColor &base)
 {
     const QByteArray data = pending.isEmpty() ? bytes : pending + bytes;
     pending.clear();
@@ -64,7 +64,7 @@ void AnsiColor::insert(QTextCursor &cursor, const QByteArray &bytes, bool enable
         if (!length) return;
         auto format = enabled ? style : QTextCharFormat();
         if (!format.hasProperty(QTextFormat::ForegroundBrush))
-            format.setForeground(QColor("#e3ebf7"));
+            format.setForeground(base);
         QString text = decoder(QByteArrayView(data).sliced(start,length));
         if (!text.isEmpty()) cursor.insertText(text,format);
     };

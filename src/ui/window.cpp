@@ -298,10 +298,10 @@ Window::Window()
         if (bytes.isEmpty()) return showError("请输入有效数据，HEX 需要成对的十六进制数字");
         bridge.send(bytes);
     });
-    connect(&bridge,&Bridge::traffic,this,[this](const QString &dir,const QByteArray &bytes) {
+    connect(&bridge,&Bridge::traffic,this,[this](const QString &dir,const QByteArray &bytes,const QString &endpoint) {
         auto now = QDateTime::currentDateTime();
-        if (recording && !journal.append(now,dir,bytes)) checkJournal();
-        monitor->add(now,dir,bytes);
+        if (recording && !journal.append(now,dir,bytes,endpoint)) checkJournal();
+        monitor->add(now,dir,bytes,endpoint);
     });
     connect(&bridge,&Bridge::problem,this,&Window::showError);
     connect(&bridge,&Bridge::status,this,[this](QString a,QString b) {
