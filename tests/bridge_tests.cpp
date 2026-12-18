@@ -256,6 +256,27 @@ private slots:
         QCOMPARE(read(later+"-RX.bin"),raw+"*");
         QVERIFY(QFile::exists(later+".txt"));
     }
+    void smallRecords() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Journal j;
+        const auto now = QDateTime::currentDateTime();
+        QVERIFY(j.open(dir.path(),"COM201",now));
+        for (int i=0; i<90000; ++i)
+            QVERIFY(j.append(now,"RX","x","COM201"));
+        QElapsedTimer elapsed;
+        elapsed.start();
+        j.requestClose();
+        qInfo() << "journal stop request (us)" << elapsed.nsecsElapsed()/1000;
+        QVERIFY(!j.append(now,"RX","late","COM201"));
+        QTRY_VERIFY(j.finished());
+        j.close();
+        qInfo() << "log drain ms" << elapsed.elapsed();
+        QFile f(dir.filePath(now.toString("yyyy-MM-dd/HH") + "/SerialPro-COM201.jsonl"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll().count('\n'),90000);
+        QVERIFY(j.error().isEmpty());
+    }
     void burstLog() {
         QTemporaryDir dir;
         Journal j;

@@ -92,9 +92,13 @@ void Bridge::start(const Port &settings, const Route &target, bool automatic)
 
 void Bridge::stop()
 {
-    retry.stop();
-    framer.flush();
     running = false;
+    retry.stop();
+    reconnect = false;
+    // Release the primary before final packet delivery, and both before network teardown.
+    if (primary.isOpen()) primary.close();
+    framer.flush();
+    if (secondary.isOpen()) secondary.close();
     server.close();
     for (auto peer : std::as_const(peers)) {
         peer->disconnect(this);
@@ -104,8 +108,6 @@ void Bridge::stop()
     peers.clear();
     client.abort();
     udp.close();
-    if (primary.isOpen()) primary.close();
-    if (secondary.isOpen()) secondary.close();
     updateStatus();
 }
 
@@ -139,6 +141,7 @@ void Bridge::openPort(QSerialPort &port, const Port &settings, const QList<QSeri
 
 void Bridge::maintain()
 {
+    if (!running) return;
     if (source == &primary || route.mode == Route::Serial) {
         const auto ports = QSerialPortInfo::availablePorts();
         if (source == &primary) openPort(primary, config, ports);

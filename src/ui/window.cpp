@@ -406,6 +406,7 @@ Window::Window(const QString &dataDirectory)
     monitor->bindSettings(preferences);
     preferences.restoreWindow(this);
 
+    connect(qApp,&QCoreApplication::aboutToQuit,this,&Window::stopSession);
     auto poll = new QTimer(this);
     connect(poll,&QTimer::timeout,this,[this] {
         if (!active) scan();
@@ -419,15 +420,16 @@ Window::Window(const QString &dataDirectory)
 
 void Window::closeEvent(QCloseEvent *event)
 {
+    stopSession();
     preferences.saveWindow(this);
     QWidget::closeEvent(event);
 }
 
 Window::~Window()
 {
-    preferences.flush();
-    bridge.stop();
+    stopSession();
     journal.close();
+    preferences.flush();
 }
 
 void Window::scan()
@@ -512,18 +514,38 @@ bool Window::applyFrame()
     return true;
 }
 
+void Window::stopSession()
+{
+    if (!active) return;
+    active = false;
+    bridge.stop();
+    journal.requestClose();
+    settings->setEnabled(true);
+    connectButton->setText("打开串口");
+    if (recording) logState->setText("正在保存日志");
+    finishJournal();
+}
+
+void Window::finishJournal()
+{
+    // A new session must not reuse the writer while the previous log is draining.
+    if (!journal.finished()) {
+        connectButton->setEnabled(false);
+        QTimer::singleShot(20,this,&Window::finishJournal);
+        return;
+    }
+    journal.close();
+    checkJournal();
+    if (recording) logState->setText("已保存");
+    recording = false;
+    connectButton->setEnabled(true);
+}
+
 void Window::toggle()
 {
     showError({});
     if (active) {
-        bridge.stop();
-        journal.close();
-        checkJournal();
-        if (recording) logState->setText("已保存");
-        active = recording = false;
-        settings->setEnabled(true);
-        connectButton->setText("打开串口");
-        scan();
+        stopSession();
         return;
     }
     auto port = primary.read();

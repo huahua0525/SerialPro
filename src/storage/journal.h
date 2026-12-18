@@ -1,6 +1,7 @@
 #pragma once
 #include <QDateTime>
 #include <QList>
+#include <atomic>
 #include <condition_variable>
 #include <thread>
 #include <mutex>
@@ -13,6 +14,8 @@ public:
     static QString removeExpired(const QString &directory, const QDateTime &now);
     bool append(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint);
     QString error();
+    void requestClose();
+    bool finished() const { return drained.load(); }
     void close();
 private:
     struct Record { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
@@ -23,5 +26,6 @@ private:
     QList<Record> pending;
     qsizetype queued = 0;
     QString failure;
+    std::atomic_bool drained{true};
     bool ready = false, stopping = false;
 };

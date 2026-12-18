@@ -30,6 +30,8 @@ private:
     } primary, secondary;
     void scan();
     void toggle();
+    void stopSession();
+    void finishJournal();
     bool applyFrame();
     void showError(const QString &message);
     void checkJournal();

@@ -15,6 +15,70 @@
 class WindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void serialRelease() {
+        const auto pair = qEnvironmentVariable("SERIALPRO_TEST_PAIR").split(',');
+        if (pair.size() != 2) QSKIP("Set SERIALPRO_TEST_PAIR to two dedicated virtual ports");
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QSerialPort a(pair.at(0)), b(pair.at(1));
+        for (auto port : {&a,&b}) QVERIFY2(port->open(QIODevice::ReadWrite),qPrintable(port->errorString()));
+        a.close();
+        b.close();
+        {
+            QSettings seed(data.filePath("settings.ini"),QSettings::IniFormat);
+            seed.setValue("primary/name",pair.at(0));
+            seed.setValue("secondary/name",pair.at(1));
+            seed.setValue("route/mode",int(Route::Serial));
+        }
+        Window window(data.path());
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.show();
+        QPushButton *toggle = nullptr;
+        for (auto button : window.findChildren<QPushButton *>())
+            if (button->text() == "打开串口") toggle = button;
+        QVERIFY(toggle);
+        const int cycles = 12;
+        for (int i=0; i<cycles; ++i) {
+            toggle->click();
+            QCOMPARE(toggle->text(),"关闭会话");
+            for (auto port : {&a,&b}) QVERIFY(!port->open(QIODevice::ReadWrite));
+            QElapsedTimer elapsed;
+            elapsed.start();
+            if (i == cycles-1) QVERIFY(window.close());
+            else toggle->click();
+            qInfo() << "close iteration" << i << "ms" << elapsed.elapsed();
+            for (auto port : {&a,&b}) {
+                QVERIFY2(port->open(QIODevice::ReadWrite),qPrintable(port->errorString()));
+                port->close();
+            }
+            if (i != cycles-1) QTRY_VERIFY(toggle->isEnabled());
+        }
+        QTest::qWait(1800);
+        for (auto port : {&a,&b}) QVERIFY2(port->open(QIODevice::ReadWrite),qPrintable(port->errorString()));
+    }
+    void closeWithPendingWrite() {
+        const auto pair = qEnvironmentVariable("SERIALPRO_TEST_PAIR").split(',');
+        if (pair.size() != 2) QSKIP("Requires a dedicated virtual null-modem pair");
+        QSerialPort peer(pair.at(1));
+        QVERIFY2(peer.open(QIODevice::ReadWrite),qPrintable(peer.errorString()));
+        Bridge bridge;
+        Port port;
+        port.name = pair.at(0);
+        bridge.start(port,{},true);
+        QVERIFY(bridge.online());
+        bridge.send(QByteArray(256*1024,'x'));
+        QElapsedTimer elapsed;
+        elapsed.start();
+        bridge.stop();
+        qInfo() << "pending write close ms" << elapsed.elapsed();
+        QVERIFY(!bridge.online());
+        QSerialPort probe(pair.at(0));
+        QVERIFY2(probe.open(QIODevice::ReadWrite),qPrintable(probe.errorString()));
+        probe.close();
+        QTest::qWait(1800);
+        QVERIFY(!bridge.online());
+        QVERIFY2(probe.open(QIODevice::ReadWrite),qPrintable(probe.errorString()));
+    }
     void waitingOverlay() {
         struct PaintTracker : QObject {
             bool center = false;

@@ -111,7 +111,11 @@ bool Journal::open(const QString &directory, const QString &port, const QDateTim
     std::unique_lock lock(mutex);
     ready = stopping = false;
     failure.clear();
-    writer = std::thread(&Journal::run, this, directory, port, start, format);
+    drained = false;
+    writer = std::thread([this,directory,port,start,format] {
+        run(directory,port,start,format);
+        drained = true;
+    });
     changed.wait(lock, [this] { return ready; });
     return failure.isEmpty();
 }
@@ -138,7 +142,7 @@ QString Journal::error()
     return failure;
 }
 
-void Journal::close()
+void Journal::requestClose()
 {
     if (!writer.joinable()) return;
     {
@@ -146,6 +150,12 @@ void Journal::close()
         stopping = true;
     }
     changed.notify_one();
+}
+
+void Journal::close()
+{
+    if (!writer.joinable()) return;
+    requestClose();
     writer.join();
     pending.clear();
     queued = 0;

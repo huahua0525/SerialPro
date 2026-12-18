@@ -1,10 +1,14 @@
-﻿#define UNICODE
+#define _WIN32_WINNT 0x0A00
+#define UNICODE
 #define _UNICODE
 #include <windows.h>
 #include <objbase.h>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <memory>
+#include <vector>
+#include <type_traits>
 
 namespace fs = std::filesystem;
 
@@ -60,14 +64,35 @@ public:
 
     int run(int show) const
     {
-        STARTUPINFOW startup{};
-        startup.cb = sizeof(startup);
-        startup.dwFlags = STARTF_USESHOWWINDOW;
-        startup.wShowWindow = show;
+        // Only this launcher owns the job. If it dies, its serial worker cannot be orphaned.
+        std::unique_ptr<void,decltype(&CloseHandle)> job(CreateJobObjectW(nullptr,nullptr),CloseHandle);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        if (!job || !SetInformationJobObject(job.get(),JobObjectExtendedLimitInformation,&limits,sizeof(limits)))
+            throw std::runtime_error("Cannot create SerialPro process group");
+
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr,1,0,&size);
+        std::vector<unsigned char> storage(size);
+        auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if (!InitializeProcThreadAttributeList(list,1,0,&size))
+            throw std::runtime_error("Cannot initialize SerialPro process attributes");
+        std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>,decltype(&DeleteProcThreadAttributeList)>
+            attributes(list,DeleteProcThreadAttributeList);
+        HANDLE group = job.get();
+        if (!UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&group,sizeof(group),nullptr,nullptr))
+            throw std::runtime_error("Cannot attach SerialPro process group");
+
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+        startup.StartupInfo.wShowWindow = show;
+        startup.lpAttributeList = attributes.get();
         PROCESS_INFORMATION child{};
         auto app = directory / L"SerialPro.exe";
-        if (!CreateProcessW(app.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr,
-                            directory.c_str(), &startup, &child))
+        if (!CreateProcessW(app.c_str(), nullptr, nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                            nullptr, directory.c_str(), &startup.StartupInfo, &child))
             throw std::runtime_error("Cannot launch SerialPro");
         CloseHandle(child.hThread);
         WaitForSingleObject(child.hProcess, INFINITE);

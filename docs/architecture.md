@@ -30,7 +30,17 @@ Qt 事件循环负责设备与网络 I/O。主串口 readyRead → Framer → RX
 | Linux x64 / ARM64 | 原生 Qt 6 与 GCC，优先系统包，检查串口设备访问权限 | 伪终端回环、USB 设备权限与桌面环境 |
 | macOS Apple Silicon / Intel | Qt 6 与 Apple Clang，CMake app bundle，macdeployqt | 各架构构建、设备枚举、签名与公证 |
 
-验收时使用已确认可测试的两个串口和回环设备，逐项验证双向二进制数据、拔插恢复、手动关闭不重连，以及长时间高波特率下的计数与日志比对。自动化测试不会打开现有物理串口。
+验收时使用已确认可测试的两个串口和回环设备，逐项验证双向二进制数据、拔插恢复、手动关闭不重连，以及长时间高波特率下的计数与日志比对。默认自动化测试不会打开现有物理串口。
+
+### 串口释放回归
+
+需手动指定专用的虚拟串口对。测试会独占两个端口并发送测试字节，不要指定已接设备或在用端口。Windows 示例（测试进程使用临时配置目录）：
+
+    $env:SERIALPRO_TEST_PAIR = 'COM200,COM201'
+    ./build/window_tests.exe serialRelease closeWithPendingWrite -o -,txt
+    Remove-Item Env:SERIALPRO_TEST_PAIR
+
+测试在窗口对象仍存在时验证关闭会话、关闭窗口后能否立即独占打开两个端口，并等待超过重连周期再次验证。日志线程单独测试积压排空和条数。单文件启动器为每个实例创建独立的 Windows 作业对象，强制结束启动器时不留下持有串口的应用子进程。
 
 ## 后续版本
 
