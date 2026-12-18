@@ -105,6 +105,12 @@ QString Journal::removeExpired(const QString &directory, const QDateTime &now)
     return error;
 }
 
+Journal::Journal()
+{
+    writer.setMaxThreadCount(1);
+    writer.setExpiryTimeout(-1);
+}
+
 bool Journal::open(const QString &directory, const QString &port, const QDateTime &start, Format format)
 {
     close();
@@ -112,9 +118,11 @@ bool Journal::open(const QString &directory, const QString &port, const QDateTim
     ready = stopping = false;
     failure.clear();
     drained = false;
-    writer = std::thread([this,directory,port,start,format] {
+    writer.start([this,directory,port,start,format] {
         run(directory,port,start,format);
+        std::lock_guard guard(mutex);
         drained = true;
+        changed.notify_all();
     });
     changed.wait(lock, [this] { return ready; });
     return failure.isEmpty();
@@ -144,7 +152,7 @@ QString Journal::error()
 
 void Journal::requestClose()
 {
-    if (!writer.joinable()) return;
+    if (finished()) return;
     {
         std::lock_guard lock(mutex);
         stopping = true;
@@ -154,9 +162,10 @@ void Journal::requestClose()
 
 void Journal::close()
 {
-    if (!writer.joinable()) return;
     requestClose();
-    writer.join();
+    std::unique_lock lock(mutex);
+    changed.wait(lock,[this] { return finished(); });
+    ready = false;
     pending.clear();
     queued = 0;
 }

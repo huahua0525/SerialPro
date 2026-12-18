@@ -174,7 +174,7 @@ void Bridge::updateStatus()
         default: break;
         }
     }
-    emit status(!running ? QString("未连接") : online() ? config.name + " 已连接" : down, state);
+    emit status(!running ? QString("未连接") : online() ? config.name + " 已连接" : down, state, online());
 }
 
 void Bridge::transmit(QIODevice *output, const QByteArray &bytes, const QString &label, const QString &endpoint)

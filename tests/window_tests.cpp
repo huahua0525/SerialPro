@@ -10,6 +10,8 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QSettings>
+#include <QAbstractEventDispatcher>
+#include <QSemaphore>
 
 
 class WindowTests : public QObject {
@@ -37,16 +39,33 @@ private slots:
         for (auto button : window.findChildren<QPushButton *>())
             if (button->text() == "打开串口") toggle = button;
         QVERIFY(toggle);
+        QCheckBox *logging = nullptr;
+        QPushButton *sendButton = nullptr;
+        for (auto check : window.findChildren<QCheckBox *>())
+            if (check->text() == "保存记录") logging = check;
+        for (auto button : window.findChildren<QPushButton *>())
+            if (button->text() == "发送") sendButton = button;
+        QVERIFY(logging && sendButton);
         const int cycles = 12;
         for (int i=0; i<cycles; ++i) {
+            logging->setChecked(i%2 == 0);
             toggle->click();
             QCOMPARE(toggle->text(),"关闭会话");
+            QTRY_VERIFY(sendButton->isEnabled());
             for (auto port : {&a,&b}) QVERIFY(!port->open(QIODevice::ReadWrite));
+            QTest::qWait(70);
             QElapsedTimer elapsed;
             elapsed.start();
-            if (i == cycles-1) QVERIFY(window.close());
+            if (i == cycles-1) window.close();
             else toggle->click();
-            qInfo() << "close iteration" << i << "ms" << elapsed.elapsed();
+            const auto click = elapsed.nsecsElapsed()/1000;
+            QCoreApplication::processEvents();
+            const auto events = elapsed.nsecsElapsed()/1000;
+            while ((i == cycles-1 ? window.isVisible() : !toggle->isEnabled()) && elapsed.elapsed() < 5000)
+                QTest::qWait(1);
+            QVERIFY(i == cycles-1 ? !window.isVisible() : toggle->isEnabled());
+            qInfo() << "logging" << logging->isChecked() << "click us" << click
+                    << "events us" << events << "completed ms" << elapsed.elapsed();
             for (auto port : {&a,&b}) {
                 QVERIFY2(port->open(QIODevice::ReadWrite),qPrintable(port->errorString()));
                 port->close();
@@ -55,6 +74,65 @@ private slots:
         }
         QTest::qWait(1800);
         for (auto port : {&a,&b}) QVERIFY2(port->open(QIODevice::ReadWrite),qPrintable(port->errorString()));
+    }
+    void delayedDriverClose() {
+        const auto pair = qEnvironmentVariable("SERIALPRO_TEST_PAIR").split(',');
+        if (pair.size() != 2) QSKIP("Requires a dedicated virtual null-modem pair");
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QSerialPort peer(pair.at(1));
+        QVERIFY(peer.open(QIODevice::ReadWrite));
+        {
+            QSettings seed(data.filePath("settings.ini"),QSettings::IniFormat);
+            seed.setValue("primary/name",pair.at(0));
+            seed.setValue("logging/format",int(Journal::Format::Binary));
+        }
+        Window window(data.path());
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.show();
+        QPushButton *toggle = nullptr, *send = nullptr;
+        for (auto button : window.findChildren<QPushButton *>()) {
+            if (button->text() == "打开串口") toggle = button;
+            if (button->text() == "发送") send = button;
+        }
+        QVERIFY(toggle && send);
+        toggle->click();
+        QTRY_VERIFY(send->isEnabled());
+        auto console = window.findChild<QPlainTextEdit *>("console");
+        const QByteArray bytes = QByteArray::fromHex("aabb0011ff");
+        QCOMPARE(peer.write(bytes),bytes.size());
+        QTRY_VERIFY(console->toPlainText().contains("AA BB 00 11 FF"));
+
+        // Simulate a driver stall on the actual I/O event loop, without blocking the GUI.
+        auto thread = window.findChild<QThread *>("serialIo");
+        QVERIFY(thread && thread->eventDispatcher());
+        QSemaphore entered;
+        QMetaObject::invokeMethod(thread->eventDispatcher(),[&entered] {
+            entered.release();
+            QThread::msleep(400);
+        },Qt::QueuedConnection);
+        QVERIFY(entered.tryAcquire(1,2000));
+        QElapsedTimer timer;
+        timer.start();
+        toggle->click();
+        QCOMPARE(toggle->text(),"正在关闭…");
+        QVERIFY(!toggle->isEnabled());
+        QVERIFY(!send->isEnabled());
+        bool responsive = false;
+        QTimer::singleShot(10,&window,[&responsive] { responsive = true; });
+        QTest::qWait(90);
+        QVERIFY(responsive);
+        QVERIFY(timer.elapsed() < 350);
+        QVERIFY(!toggle->isEnabled());
+        QTRY_VERIFY(toggle->isEnabled());
+        QCOMPARE(toggle->text(),"打开串口");
+        QSerialPort probe(pair.at(0));
+        QVERIFY(probe.open(QIODevice::ReadWrite));
+        QDirIterator files(data.path(),{"*-RX.bin"},QDir::Files,QDirIterator::Subdirectories);
+        QVERIFY(files.hasNext());
+        QFile log(files.next());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QCOMPARE(log.readAll(),bytes);
     }
     void closeWithPendingWrite() {
         const auto pair = qEnvironmentVariable("SERIALPRO_TEST_PAIR").split(',');

@@ -1,6 +1,7 @@
 #pragma once
 #include "ansicolor.h"
 #include <QCache>
+#include <mutex>
 #include <QWidget>
 #include <QDateTime>
 
@@ -19,6 +20,8 @@ public:
 private:
     void render();
     struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
+    std::mutex queueMutex;
+    bool paused = false, firstRow = true;
     QList<Row> rows;
     QCache<QString,AnsiColor> streams{256};
     bool displayGap = false;

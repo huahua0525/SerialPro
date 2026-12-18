@@ -38,7 +38,7 @@ public:
     explicit Bridge(QIODevice *device);
 signals:
     void traffic(QString direction, QByteArray bytes, QString endpoint);
-    void status(QString primary, QString route);
+    void status(QString primary, QString route, bool online);
     void problem(QString message);
 private:
     void maintain();

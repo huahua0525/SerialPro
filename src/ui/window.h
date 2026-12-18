@@ -3,7 +3,9 @@
 #include "storage/journal.h"
 #include "preferences.h"
 #include <QWidget>
+#include <atomic>
 #include <future>
+#include <QThread>
 
 class Monitor;
 class QComboBox;
@@ -28,7 +30,7 @@ private:
         void bindSettings(Preferences &preferences, const QString &group);
         Port read() const;
     } primary, secondary;
-    void scan();
+    void updatePorts(const QList<QSerialPortInfo> &available);
     void toggle();
     void stopSession();
     void finishJournal();
@@ -37,7 +39,8 @@ private:
     void checkJournal();
     void maintainLogs();
     Preferences preferences;
-    Bridge bridge;
+    QThread ioThread{this};
+    Bridge *bridge = nullptr;
     Journal journal;
     Monitor *monitor;
     QWidget *settings;
@@ -50,5 +53,6 @@ private:
     QString directory;
     QDateTime lastCleanup;
     std::future<QString> cleanup;
-    bool active = false, recording = false;
+    bool active = false, closing = false, exitRequested = false, scanning = false;
+    std::atomic_bool recording{false};
 };

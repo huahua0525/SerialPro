@@ -366,24 +366,35 @@ Window::Window(const QString &dataDirectory)
     sendButton->setEnabled(false);
     sendButton->setShortcut(QKeySequence("Ctrl+Return"));
     bottom->addWidget(sendButton);
+    // Construct every serial port, socket and timer on its permanent owner thread.
+    auto context = new QObject;
+    context->moveToThread(&ioThread);
+    connect(&ioThread,&QThread::finished,context,&QObject::deleteLater);
+    ioThread.setObjectName("serialIo");
+    ioThread.start();
+    QMetaObject::invokeMethod(context,[this,context] {
+        bridge = new Bridge;
+        bridge->setParent(context);
+    },Qt::BlockingQueuedConnection);
     connect(sendButton,&QPushButton::clicked,this,[this,input,asHex] {
         auto data = input->toPlainText();
         auto bytes = asHex->isChecked() ? parseHex(data) : data.toUtf8();
         if (bytes.isEmpty()) return showError("请输入有效数据，HEX 需要成对的十六进制数字");
-        bridge.send(bytes);
+        QMetaObject::invokeMethod(bridge,[io=bridge,bytes] { io->send(bytes); });
     });
-    connect(&bridge,&Bridge::traffic,this,[this](const QString &dir,const QByteArray &bytes,const QString &endpoint) {
+    connect(bridge,&Bridge::traffic,this,[this](const QString &dir,const QByteArray &bytes,const QString &endpoint) {
         auto now = QDateTime::currentDateTime();
-        if (recording && !journal.append(now,dir,bytes,endpoint)) checkJournal();
+        if (recording) journal.append(now,dir,bytes,endpoint);
         monitor->add(now,dir,bytes,endpoint);
-    });
-    connect(&bridge,&Bridge::problem,this,&Window::showError);
-    connect(&bridge,&Bridge::status,this,[this](QString a,QString b) {
+    },Qt::DirectConnection);
+    connect(bridge,&Bridge::problem,this,&Window::showError);
+    connect(bridge,&Bridge::status,this,[this](QString a,QString b,bool online) {
+        if (!active) return;
         state->setText("●  " + a);
-        QString style = bridge.online() ? "color:#70e2bd;background:#1e4038" : "color:#a9b7c8";
+        QString style = online ? "color:#70e2bd;background:#1e4038" : "color:#a9b7c8";
         if (state->styleSheet() != style) state->setStyleSheet(style);
         target->setText("转发  /  " + b);
-        sendButton->setEnabled(bridge.online());
+        sendButton->setEnabled(online);
     });
     connect(&preferences,&Preferences::problem,this,&Window::showError);
     primary.bindSettings(preferences,"primary");
@@ -409,18 +420,32 @@ Window::Window(const QString &dataDirectory)
     connect(qApp,&QCoreApplication::aboutToQuit,this,&Window::stopSession);
     auto poll = new QTimer(this);
     connect(poll,&QTimer::timeout,this,[this] {
-        if (!active) scan();
+        if (!active && !closing && !scanning) {
+            scanning = true;
+            QMetaObject::invokeMethod(bridge,[this] {
+                auto ports = QSerialPortInfo::availablePorts();
+                QMetaObject::invokeMethod(this,[this,ports] {
+                    scanning = false;
+                    if (!active && !closing) updatePorts(ports);
+                },Qt::QueuedConnection);
+            });
+        }
         maintainLogs();
         checkJournal();
     });
     maintainLogs();
     poll->start(1200);
-    scan();
+    updatePorts(QSerialPortInfo::availablePorts());
 }
 
 void Window::closeEvent(QCloseEvent *event)
 {
-    stopSession();
+    if (active || closing) {
+        exitRequested = true;
+        event->ignore();
+        stopSession();
+        return;
+    }
     preferences.saveWindow(this);
     QWidget::closeEvent(event);
 }
@@ -428,13 +453,16 @@ void Window::closeEvent(QCloseEvent *event)
 Window::~Window()
 {
     stopSession();
+    // Shutdown without closeEvent (e.g. application quit) still releases both handles.
+    if (closing) QMetaObject::invokeMethod(bridge,[] {},Qt::BlockingQueuedConnection);
+    ioThread.quit();
+    ioThread.wait();
     journal.close();
     preferences.flush();
 }
 
-void Window::scan()
+void Window::updatePorts(const QList<QSerialPortInfo> &available)
 {
-    const auto available = QSerialPortInfo::availablePorts();
     for (auto port : {&primary,&secondary}) {
         auto box = port->name;
         if (box->view()->isVisible()) continue;
@@ -509,7 +537,9 @@ bool Window::applyFrame()
             return false;
         }
     }
-    bridge.framer.configure(method,timeout->value(),size->value(),sep,head);
+    QMetaObject::invokeMethod(bridge,[io=bridge,method,ms=timeout->value(),length=size->value(),sep,head] {
+        io->framer.configure(method,ms,length,sep,head);
+    });
     showError("分包已应用 · " + frame->currentText());
     return true;
 }
@@ -518,19 +548,31 @@ void Window::stopSession()
 {
     if (!active) return;
     active = false;
-    bridge.stop();
-    journal.requestClose();
-    settings->setEnabled(true);
-    connectButton->setText("打开串口");
-    if (recording) logState->setText("正在保存日志");
-    finishJournal();
+    closing = true;
+    sendButton->setEnabled(false);
+    connectButton->setEnabled(false);
+    connectButton->setText("正在关闭…");
+    state->setText("●  正在关闭");
+    state->setStyleSheet("color:#a9b7c8");
+    QMetaObject::invokeMethod(bridge,[this] {
+        bridge->stop();
+        journal.requestClose();
+        QMetaObject::invokeMethod(this,[this] {
+            closing = false;
+            state->setText("●  未连接");
+            target->setText("转发  /  未启用");
+            settings->setEnabled(true);
+            connectButton->setText("打开串口");
+            if (recording) logState->setText("正在保存日志");
+            finishJournal();
+            if (exitRequested) close();
+        },Qt::QueuedConnection);
+    });
 }
 
 void Window::finishJournal()
 {
-    // A new session must not reuse the writer while the previous log is draining.
     if (!journal.finished()) {
-        connectButton->setEnabled(false);
         QTimer::singleShot(20,this,&Window::finishJournal);
         return;
     }
@@ -579,5 +621,8 @@ void Window::toggle()
     settings->setEnabled(false);
     connectButton->setText("关闭会话");
     active = true;
-    bridge.start(port,r,automatic->isChecked());
+    state->setText("●  连接中");
+    QMetaObject::invokeMethod(bridge,[io=bridge,port,r,retry=automatic->isChecked()] {
+        io->start(port,r,retry);
+    });
 }

@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <algorithm>
+#include <utility>
 #include <QBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -121,6 +122,10 @@ Monitor::Monitor()
     pause->setToolTip("暂停显示");
     pause->setIcon(Theme::icon(Theme::Pause,"#b6c5d9"));
     connect(pause,&QPushButton::toggled,this,[this](bool paused) {
+        {
+            std::lock_guard lock(queueMutex);
+            this->paused = paused;
+        }
         pause->setIcon(Theme::icon(paused ? Theme::Play : Theme::Pause,"#b6c5d9"));
         pause->setToolTip(paused ? "恢复显示" : "暂停显示");
     });
@@ -153,6 +158,8 @@ Monitor::Monitor()
     connect(clear,&QPushButton::clicked,this,[this] {
         streams.clear();
         console->clear();
+        std::lock_guard lock(queueMutex);
+        firstRow = true;
         rows.clear();
         queued = 0;
     });
@@ -178,46 +185,59 @@ void Monitor::reset()
 {
     streams.clear();
     counts->clear();
-    rx = tx = incoming = outgoing = skipped = 0;
-    rows.clear();
-    queued = 0;
+    {
+        std::lock_guard lock(queueMutex);
+        rx = tx = incoming = outgoing = skipped = 0;
+        rows.clear();
+        queued = 0;
+        firstRow = true;
+        displayGap = false;
+    }
     console->clear();
     render();
 }
 
 void Monitor::add(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint)
 {
+    // Called on the I/O thread. Only touch the bounded queue, never a widget.
+    std::lock_guard lock(queueMutex);
     if (direction == "RX" || direction == "RAW") rx += bytes.size();
     if (direction == "TX") tx += bytes.size();
     if (direction == "IN") incoming += bytes.size();
     if (direction == "OUT") outgoing += bytes.size();
-    if (pause->isChecked() || rows.size() >= 200 || queued >= 32768) {
+    if (paused || rows.size() >= 200 || queued >= 32768) {
         displayGap = true;
         ++skipped;
         return;
     }
-    if (rows.isEmpty() && console->document()->isEmpty())
-        QTimer::singleShot(0,this,&Monitor::render);
+    if (firstRow) {
+        firstRow = false;
+        QMetaObject::invokeMethod(this,&Monitor::render,Qt::QueuedConnection);
+    }
     queued += bytes.size();
     rows.append({time,direction,bytes,endpoint});
 }
 
 void Monitor::render()
 {
-    if (!rows.isEmpty() || displayGap || counts->text().isEmpty()) {
+    QList<Row> batch;
+    std::unique_lock lock(queueMutex);
+    batch.swap(rows);
+    queued = 0;
+    const bool gap = std::exchange(displayGap,false);
+    const auto received = rx, sent = tx, inBytes = incoming, outBytes = outgoing, omitted = skipped;
+    lock.unlock();
+    if (!batch.isEmpty() || gap || counts->text().isEmpty()) {
         counts->setText(QString("主串口 &nbsp;&nbsp; <b style='color:#74dfbd'>↓ RX</b> &nbsp;%1 B "
                                 "&nbsp;&nbsp;&nbsp; <b style='color:#91bbff'>↑ TX</b> &nbsp;%2 B")
-                        .arg(rx).arg(tx));
+                        .arg(received).arg(sent));
         routeCounts->setText(QString("转发端 &nbsp;&nbsp; <b style='color:#c6acff'>↓ IN</b> &nbsp;%1 B "
                                      "&nbsp;&nbsp;&nbsp; <b style='color:#ffca78'>↑ OUT</b> &nbsp;%2 B"
                                      "&nbsp;&nbsp;&nbsp;&nbsp; 省略 %3 条")
-                             .arg(incoming).arg(outgoing).arg(skipped));
+                             .arg(inBytes).arg(outBytes).arg(omitted));
     }
-    if (rows.isEmpty()) {
-        if (displayGap) {
-            streams.clear();
-            displayGap = false;
-        }
+    if (batch.isEmpty()) {
+        if (gap) streams.clear();
         return;
     }
     QTextCursor cursor(console->document());
@@ -225,7 +245,7 @@ void Monitor::render()
     auto scroll = console->verticalScrollBar();
     int before = scroll->value();
     cursor.beginEditBlock();
-    for (const Row &r : std::as_const(rows)) {
+    for (const Row &r : std::as_const(batch)) {
         if (cursor.position()) {
             if (!cursor.atBlockStart()) cursor.insertBlock();
             cursor.insertBlock();
@@ -270,11 +290,6 @@ void Monitor::render()
             cursor.insertText(QString(" … [%1 B]").arg(r.bytes.size()),meta);
     }
     cursor.endEditBlock();
-    if (displayGap) {
-        streams.clear();
-        displayGap = false;
-    }
+    if (gap) streams.clear();
     scroll->setValue(follow->isChecked() ? scroll->maximum() : before);
-    rows.clear();
-    queued = 0;
 }
