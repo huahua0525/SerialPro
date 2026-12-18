@@ -1,5 +1,6 @@
 #include "monitor.h"
 #include "theme.h"
+#include "preferences.h"
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <algorithm>
@@ -89,7 +90,7 @@ Monitor::Monitor()
     };
     auto formats = new QHBoxLayout;
     formats->setSpacing(0);
-    auto text = new QPushButton("文本");
+    text = new QPushButton("文本");
     hex = new QPushButton("HEX");
     for (auto button : {text,hex}) {
         button->setCheckable(true);
@@ -107,7 +108,7 @@ Monitor::Monitor()
     color->setEnabled(!hex->isChecked());
     connect(hex,&QPushButton::toggled,color,&QPushButton::setDisabled);
     connect(hex,&QPushButton::toggled,this,[this] { streams.clear(); });
-    auto wrap = option("自动换行");
+    wrap = option("自动换行");
     follow = option("跟随");
     auto divider = new QWidget;
     divider->setFixedSize(1,18);
@@ -162,6 +163,15 @@ Monitor::Monitor()
     connect(refresh,&QTimer::timeout,this,&Monitor::render);
     refresh->start(50);
     render();
+}
+
+void Monitor::bindSettings(Preferences &preferences)
+{
+    preferences.bind("display/text",text);
+    preferences.bind("display/timestamp",stamp);
+    preferences.bind("display/ansi",color);
+    preferences.bind("display/wrap",wrap);
+    preferences.bind("display/follow",follow);
 }
 
 void Monitor::reset()

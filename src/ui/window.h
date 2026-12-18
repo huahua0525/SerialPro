@@ -1,6 +1,7 @@
 #pragma once
 #include "transport/bridge.h"
 #include "storage/journal.h"
+#include "preferences.h"
 #include <QWidget>
 #include <future>
 
@@ -15,13 +16,16 @@ class QFormLayout;
 
 class Window : public QWidget {
 public:
-    explicit Window(const QString &logs);
+    explicit Window(const QString &dataDirectory);
     ~Window() override;
 private:
+    void closeEvent(QCloseEvent *event) override;
     struct PortFields {
         QComboBox *name, *bits, *parity, *stop, *flow;
         QSpinBox *baud;
+        QString preferredName, preferredSerial;
         void setup(QFormLayout *form);
+        void bindSettings(Preferences &preferences, const QString &group);
         Port read() const;
     } primary, secondary;
     void scan();
@@ -30,6 +34,7 @@ private:
     void showError(const QString &message);
     void checkJournal();
     void maintainLogs();
+    Preferences preferences;
     Bridge bridge;
     Journal journal;
     Monitor *monitor;

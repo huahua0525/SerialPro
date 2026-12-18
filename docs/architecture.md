@@ -8,7 +8,7 @@
 | src/transport | Bridge 管理主串口、转发端、热插拔和连接生命周期 |
 | src/framing | Framer 按主串口字节流分包，包头包尾模式会将未成帧字节分流至 RAW |
 | src/storage | Journal 的队列、后台文件写入、关闭排空和错误反馈 |
-| src/ui | Window 管理会话与输入校验，Monitor 负责批量显示和计数，AnsiColor 解析文本流的 SGR 颜色 |
+| src/ui | Window 管理会话与输入校验，Preferences 使用 QSettings 合并写入修改过的配置项，Monitor 负责批量显示和计数，AnsiColor 解析文本流的 SGR 颜色 |
 | tests | Qt Test 模拟串口、真实本机 TCP/UDP 回环、存储和窗口测试 |
 | build、dist | 本地生成目录，Git 忽略 |
 

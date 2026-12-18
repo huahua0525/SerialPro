@@ -4,6 +4,7 @@
 #include <QWidget>
 #include <QDateTime>
 
+class Preferences;
 class QPlainTextEdit;
 class QPushButton;
 class QLabel;
@@ -12,6 +13,7 @@ class Monitor : public QWidget {
     Q_OBJECT
 public:
     Monitor();
+    void bindSettings(Preferences &preferences);
     void add(const QDateTime &time, const QString &direction, const QByteArray &bytes, const QString &endpoint);
     void reset();
 private:
@@ -22,7 +24,7 @@ private:
     bool displayGap = false;
     QPlainTextEdit *console;
     QPushButton *stamp, *color, *follow;
-    QPushButton *hex, *pause;
+    QPushButton *text, *hex, *wrap, *pause;
     QLabel *counts, *routeCounts;
     qint64 rx = 0, tx = 0, incoming = 0, outgoing = 0, skipped = 0;
     qsizetype queued = 0;

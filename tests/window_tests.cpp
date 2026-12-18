@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QLineEdit>
+#include <QSpinBox>
+#include <QSettings>
 
 
 class WindowTests : public QObject {
@@ -89,6 +91,95 @@ private slots:
         m.add(t,"OUT",QByteArray(2500,'a'),"UDP [2001:db8::1]:65535");
         QTRY_VERIFY(console->toPlainText().contains("SEND ASCII/2500 to UDP [2001:db8::1]:65535 >>>"));
         QVERIFY(console->toPlainText().endsWith("[2500 B]"));
+    }
+    void restorePreferences() {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        const auto path = data.filePath("settings.ini");
+        {
+            QSettings seed(path,QSettings::IniFormat);
+            seed.setValue("primary/name","COM_missing");
+            seed.setValue("primary/serial","saved-device");
+            seed.setValue("secondary/name","COM_other");
+            seed.setValue("route/host","192.0.2.32");
+            seed.setValue("route/remote",4592);
+            seed.setValue("serial/reconnect",false);
+            seed.setValue("framing/timeout",0);
+        }
+        {
+            Window first(data.path());
+            first.setAttribute(Qt::WA_DontShowOnScreen);
+            first.resize(1070,680);
+            first.show();
+            auto port = first.findChild<QComboBox *>("primaryDevice");
+            QCOMPARE(port->currentIndex(),-1);
+            QVERIFY(port->placeholderText().contains("COM_missing"));
+            first.findChild<QSpinBox *>("primaryBaud")->setValue(230400);
+            first.findChild<QSpinBox *>("secondaryBaud")->setValue(57600);
+            first.findChild<QComboBox *>("logFormat")->setCurrentText("BIN");
+            for (auto box : first.findChildren<QComboBox *>()) {
+                if (box->findText("串口 ↔ UDP") >= 0) box->setCurrentText("串口 ↔ UDP");
+                if (box->findText("包头包尾") >= 0) box->setCurrentText("包头包尾");
+            }
+            first.findChild<QLineEdit *>("prefix")->setText("FE 01");
+            first.findChild<QPushButton *>("textMode")->click();
+            for (auto button : first.findChildren<QPushButton *>())
+                if (button->text() == "自动换行" || button->text() == "时间戳") button->click();
+            for (auto check : first.findChildren<QCheckBox *>())
+                if (check->text() == "HEX 发送" || check->text() == "保存记录") check->click();
+            for (auto editor : first.findChildren<QPlainTextEdit *>())
+                if (!editor->isReadOnly()) editor->setPlainText("not-for-storage");
+            QTRY_COMPARE(QSettings(path,QSettings::IniFormat).value("primary/baud").toInt(),230400);
+            QTest::qWait(1300);
+            QCOMPARE(port->currentIndex(),-1);
+            first.findChild<QLineEdit *>("suffix")->setText("EE 02");
+            first.close();
+        }
+        QFile persisted(path);
+        QVERIFY(persisted.open(QFile::ReadOnly));
+        QVERIFY(!persisted.readAll().contains("not-for-storage"));
+        persisted.close();
+        {
+            Window second(data.path());
+            second.setAttribute(Qt::WA_DontShowOnScreen);
+            second.show();
+            QCOMPARE(second.QWidget::size(),QSize(1070,680));
+            QCOMPARE(second.findChild<QComboBox *>("primaryDevice")->currentIndex(),-1);
+            QCOMPARE(second.findChild<QSpinBox *>("primaryBaud")->value(),230400);
+            QCOMPARE(second.findChild<QSpinBox *>("secondaryBaud")->value(),57600);
+            auto format = second.findChild<QComboBox *>("logFormat");
+            QCOMPARE(format->currentText(),"BIN");
+            QVERIFY(!format->isEnabled());
+            QCOMPARE(second.findChild<QLineEdit *>("prefix")->text(),"FE 01");
+            QCOMPARE(second.findChild<QLineEdit *>("suffix")->text(),"EE 02");
+            QVERIFY(second.findChild<QLineEdit *>("suffix")->isVisible());
+            QVERIFY(second.findChild<QPushButton *>("textMode")->isChecked());
+            QVERIFY(!second.findChild<QPushButton *>("hexMode")->isChecked());
+            QCOMPARE(second.findChild<QPlainTextEdit *>("console")->lineWrapMode(),QPlainTextEdit::NoWrap);
+            bool host = false, remote = false, timeout = false;
+            for (auto edit : second.findChildren<QLineEdit *>())
+                if (edit->text() == "192.0.2.32" && edit->isVisible()) host = true;
+            for (auto spin : second.findChildren<QSpinBox *>()) {
+                if (spin->value() == 4592 && spin->isVisible()) remote = true;
+                if (spin->value() == 0 && spin->isVisible()) timeout = true;
+            }
+            QVERIFY(host && remote && timeout);
+            for (auto check : second.findChildren<QCheckBox *>()) {
+                if (check->text() == "HEX 发送") QVERIFY(check->isChecked());
+                if (check->text() == "自动重连") QVERIFY(!check->isChecked());
+            }
+            for (auto button : second.findChildren<QPushButton *>())
+                if (button->text() == "时间戳") QVERIFY(!button->isChecked());
+            auto device = second.findChild<QComboBox *>("primaryDevice");
+            QVERIFY(device->isEnabled());
+            device->addItem("COM_test","new-device");
+            device->setCurrentIndex(device->count()-1);
+            second.close();
+        }
+        QSettings saved(path,QSettings::IniFormat);
+        QCOMPARE(saved.value("primary/name").toString(),"COM_test");
+        QCOMPARE(saved.value("primary/serial").toString(),"new-device");
+        QCOMPARE(saved.value("secondary/name").toString(),"COM_other");
     }
     void layout() {
         QApplication::setStyle("Fusion");

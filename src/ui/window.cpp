@@ -128,6 +128,26 @@ void Window::PortFields::setup(QFormLayout *form)
     form->addRow("停止 / 流控",control);
 }
 
+void Window::PortFields::bindSettings(Preferences &preferences, const QString &group)
+{
+    preferredName = preferences.value(group + "/name").toString();
+    preferredSerial = preferences.value(group + "/serial").toString();
+    name->setObjectName(group + "Device");
+    baud->setObjectName(group + "Baud");
+    connect(name,&QComboBox::currentIndexChanged,&preferences,[this,&preferences,group](int index) {
+        if (index < 0) return;
+        preferredName = name->itemText(index);
+        preferredSerial = name->itemData(index).toString();
+        preferences.store(group + "/name",preferredName);
+        preferences.store(group + "/serial",preferredSerial);
+    });
+    preferences.bind(group + "/baud",baud);
+    preferences.bind(group + "/bits",bits);
+    preferences.bind(group + "/parity",parity);
+    preferences.bind(group + "/stop",stop);
+    preferences.bind(group + "/flow",flow);
+}
+
 Port Window::PortFields::read() const
 {
     Port p;
@@ -142,7 +162,9 @@ Port Window::PortFields::read() const
     return p;
 }
 
-Window::Window(const QString &logs) : directory(logs)
+Window::Window(const QString &dataDirectory)
+    : preferences(QDir(dataDirectory).filePath("settings.ini")),
+      directory(QDir(dataDirectory).filePath("logs"))
 {
 #ifdef Q_OS_WIN
     setFont(QFont("Microsoft YaHei UI"));
@@ -363,6 +385,27 @@ Window::Window(const QString &logs) : directory(logs)
         target->setText("转发  /  " + b);
         sendButton->setEnabled(bridge.online());
     });
+    connect(&preferences,&Preferences::problem,this,&Window::showError);
+    primary.bindSettings(preferences,"primary");
+    secondary.bindSettings(preferences,"secondary");
+    preferences.bind("serial/reconnect",automatic);
+    preferences.bind("logging/enabled",logging);
+    preferences.bind("logging/format",logFormat);
+    preferences.bind("route/mode",mode);
+    preferences.bind("route/bind",bind);
+    preferences.bind("route/local",local);
+    preferences.bind("route/host",host);
+    preferences.bind("route/remote",remote);
+    preferences.bind("framing/mode",frame);
+    preferences.bind("framing/size",size);
+    preferences.bind("framing/delimiter",delimiter);
+    preferences.bind("framing/prefix",prefix);
+    preferences.bind("framing/suffix",suffix);
+    preferences.bind("framing/timeout",timeout);
+    preferences.bind("send/hex",asHex);
+    monitor->bindSettings(preferences);
+    preferences.restoreWindow(this);
+
     auto poll = new QTimer(this);
     connect(poll,&QTimer::timeout,this,[this] {
         if (!active) scan();
@@ -374,8 +417,15 @@ Window::Window(const QString &logs) : directory(logs)
     scan();
 }
 
+void Window::closeEvent(QCloseEvent *event)
+{
+    preferences.saveWindow(this);
+    QWidget::closeEvent(event);
+}
+
 Window::~Window()
 {
+    preferences.flush();
     bridge.stop();
     journal.close();
 }
@@ -383,10 +433,11 @@ Window::~Window()
 void Window::scan()
 {
     const auto available = QSerialPortInfo::availablePorts();
-    for (auto box : {primary.name,secondary.name}) {
+    for (auto port : {&primary,&secondary}) {
+        auto box = port->name;
         if (box->view()->isVisible()) continue;
-        auto selected = box->currentText();
-        auto old = box->currentData();
+        // Enumeration can change the combo index temporarily. Never persist that change.
+        QSignalBlocker blocker(box);
         for (int i=box->count()-1; i>=0; --i) {
             if (std::none_of(available.begin(),available.end(),[&](const auto &info) {
                 return info.portName() == box->itemText(i) && info.serialNumber() == box->itemData(i);
@@ -397,11 +448,17 @@ void Window::scan()
             box->addItem(info.portName(),info.serialNumber());
             box->setItemData(box->count()-1,info.description(),Qt::ToolTipRole);
         }
-        int index = box->findText(selected);
-        if (!selected.isEmpty() && (index < 0 || box->itemData(index) != old))
+        if (!port->preferredName.isEmpty()) {
+            int index = box->findText(port->preferredName);
+            if (index >= 0 && !port->preferredSerial.isEmpty() &&
+                box->itemData(index).toString() != port->preferredSerial) index = -1;
+            box->setPlaceholderText(port->preferredName + " · 未连接");
+            box->setCurrentIndex(index);
+        } else if (box->count() > 0) {
             box->setCurrentIndex(-1);
-        else if (selected.isEmpty() && box->count() > 0)
-            box->setCurrentIndex(box == secondary.name && box->count() > 1 ? 1 : 0);
+            blocker.unblock();
+            box->setCurrentIndex(port == &secondary && box->count() > 1 ? 1 : 0);
+        }
     }
 }
 
