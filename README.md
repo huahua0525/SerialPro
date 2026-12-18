@@ -4,7 +4,7 @@
 
 ## 快速使用
 
-1. Windows x64 发布包解压后运行 SerialPro.exe，保留同目录的 DLL 和插件目录。
+1. Windows x64 单文件版只需复制并运行 `dist/SerialPro.exe`。启动时自动将内嵌程序和 DLL 释放到独立的系统临时目录，正常退出后清理。若使用 ZIP 目录版，仍需保留同目录的 DLL 和插件目录。
 2. 选择主串口并填写波特率，默认 115200、8 数据位、无校验、1 停止位、无流控。串口转发可独立设置第二个端口。
 3. 选择转发模式。默认关闭，TCP 服务端和 UDP 默认仅绑定本机。要接受外部连接，请填实际网卡的 IP。网络端未实现认证或加密，限可信网络使用。
 4. 选择分包方式，点击“打开串口”。运行中修改分包后点击“应用分包设置”，已有尾包会按旧配置发出。
@@ -54,5 +54,7 @@ cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="<Qt kit>" -DCMAKE_BUILD_TYPE=R
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+Windows x64 单文件打包使用 Qt MinGW 环境。在项目根目录完成上述 Release 构建后，用 PowerShell 运行 `./packaging/windows/package.ps1`，生成 `dist/SerialPro.exe`。打包需要同一套工具链的 windeployqt、windres 和 g++。
 
 可用 `-DBUILD_TESTING=OFF` 跳过 Qt Test 依赖。平台规划、目录职责、性能边界和后续扩展见 [架构说明](docs/architecture.md)。
