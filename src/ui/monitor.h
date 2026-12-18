@@ -1,4 +1,6 @@
 #pragma once
+#include "ansicolor.h"
+#include <map>
 #include <QWidget>
 #include <QDateTime>
 
@@ -16,6 +18,8 @@ private:
     void render();
     struct Row { QDateTime time; QString direction; QByteArray bytes; };
     QList<Row> rows;
+    std::map<QString,AnsiColor> streams;
+    bool displayGap = false;
     QPlainTextEdit *console;
     QCheckBox *hex, *stamp, *color, *follow, *pause;
     QLabel *counts;

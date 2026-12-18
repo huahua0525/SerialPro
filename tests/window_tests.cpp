@@ -2,12 +2,44 @@
 #include "ui/monitor.h"
 #include <QtTest>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QPlainTextEdit>
 
 
 class WindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void ansiColors() {
+        Monitor m;
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        auto boxes = m.findChildren<QCheckBox *>();
+        for (auto box : boxes)
+            if (box->text() == "HEX") box->setChecked(false);
+        auto now = QDateTime::currentDateTime();
+        m.add(now,"RX","\x1b[3");
+        QTRY_VERIFY(console->toPlainText().contains("RX"));
+        m.add(now,"RX","1mred\x1b[38;5;46mgreen");
+        m.add(now,"TX","normal");
+        m.add(now,"RX","continued\x1b[38;2;10;20;30;104mrgb\x1b[0mreset");
+        QTRY_VERIFY(console->toPlainText().contains("reset"));
+        auto format = [console](QString word) {
+            return console->document()->find(word).charFormat();
+        };
+        QCOMPARE(format("red").foreground().color(),QColor("#cd0000"));
+        QCOMPARE(format("green").foreground().color(),QColor("#00ff00"));
+        QCOMPARE(format("continued").foreground().color(),QColor("#00ff00"));
+        QCOMPARE(format("normal").foreground().color(),QColor("#e3ebf7"));
+        QCOMPARE(format("rgb").foreground().color(),QColor(10,20,30));
+        QCOMPARE(format("rgb").background().color(),QColor("#5c5cff"));
+        QCOMPARE(format("reset").foreground().color(),QColor("#e3ebf7"));
+        QVERIFY(!console->toPlainText().contains('['));
+        for (auto box : boxes)
+            if (box->text() == "ANSI 彩色") box->setChecked(false);
+        m.add(now,"RX","\x1b[91mplain");
+        QTRY_VERIFY(console->toPlainText().contains("plain"));
+        QCOMPARE(format("plain").foreground().color(),QColor("#e3ebf7"));
+        QVERIFY(!console->toPlainText().contains("91m"));
+    }
     void layout() {
         QApplication::setStyle("Fusion");
         Window w;

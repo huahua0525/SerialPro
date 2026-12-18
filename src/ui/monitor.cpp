@@ -22,7 +22,11 @@ Monitor::Monitor()
     };
     hex = option("HEX");
     stamp = option("时间戳");
-    color = option("彩色");
+    color = option("ANSI 彩色");
+    color->setToolTip("取消 HEX 后按报文中的 ANSI 颜色控制码显示文字");
+    color->setEnabled(!hex->isChecked());
+    connect(hex,&QCheckBox::toggled,color,&QCheckBox::setDisabled);
+    connect(hex,&QCheckBox::toggled,this,[this] { streams.clear(); });
     auto wrap = option("自动换行");
     follow = option("跟随");
     pause = option("暂停显示", false);
@@ -45,6 +49,7 @@ Monitor::Monitor()
     counts->setObjectName("stats");
     layout->addWidget(counts);
     connect(clear,&QPushButton::clicked,this,[this] {
+        streams.clear();
         console->clear();
         rows.clear();
         queued = 0;
@@ -60,6 +65,7 @@ Monitor::Monitor()
 
 void Monitor::reset()
 {
+    streams.clear();
     rx = tx = skipped = 0;
     rows.clear();
     queued = 0;
@@ -71,6 +77,7 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
     if (direction == "RX") rx += bytes.size();
     if (direction == "TX") tx += bytes.size();
     if (pause->isChecked() || rows.size() >= 200 || queued >= 32768) {
+        displayGap = true;
         ++skipped;
         return;
     }
@@ -81,7 +88,13 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
 void Monitor::render()
 {
     counts->setText(QString("RX   %1 B        TX   %2 B        省略显示   %3 条").arg(rx).arg(tx).arg(skipped));
-    if (rows.isEmpty()) return;
+    if (rows.isEmpty()) {
+        if (displayGap) {
+            streams.clear();
+            displayGap = false;
+        }
+        return;
+    }
     QTextCursor cursor(console->document());
     cursor.movePosition(QTextCursor::End);
     auto scroll = console->verticalScrollBar();
@@ -92,18 +105,25 @@ void Monitor::render()
         QTextCharFormat format;
         format.setForeground(QColor("#91a5bf"));
         if (stamp->isChecked()) cursor.insertText(r.time.toString("HH:mm:ss.zzz  "),format);
-        QString ink = "#e3ebf7";
-        if (color->isChecked())
-            ink = r.direction == "RX" ? "#56e1c3" : r.direction == "TX" ? "#ffca78" :
-                  r.direction == "IN" ? "#c6acff" : "#81beff";
+        QString ink = r.direction == "RX" ? "#56e1c3" : r.direction == "TX" ? "#ffca78" :
+                      r.direction == "IN" ? "#c6acff" : "#81beff";
         format.setForeground(QColor(ink));
+        cursor.insertText(r.direction.leftJustified(5),format);
         auto preview = r.bytes.left(2048);
-        QString body = hex->isChecked() ? QString::fromLatin1(preview.toHex(' ').toUpper())
-                                        : QString::fromUtf8(preview);
-        if (r.bytes.size() > preview.size()) body += QString(" … [%1 B]").arg(r.bytes.size());
-        cursor.insertText(r.direction.leftJustified(5) + body,format);
+        if (hex->isChecked())
+            cursor.insertText(QString::fromLatin1(preview.toHex(' ').toUpper()),format);
+        else
+            streams[r.direction].insert(cursor,preview,color->isChecked());
+        if (r.bytes.size() > preview.size()) {
+            streams.erase(r.direction);
+            cursor.insertText(QString(" … [%1 B]").arg(r.bytes.size()),format);
+        }
     }
     cursor.endEditBlock();
+    if (displayGap) {
+        streams.clear();
+        displayGap = false;
+    }
     scroll->setValue(follow->isChecked() ? scroll->maximum() : before);
     rows.clear();
     queued = 0;
