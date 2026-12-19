@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <QStringList>
 #include <memory>
 
@@ -7,6 +7,7 @@ struct DecodeSettings {
     QString direction = "RX";
     int prefix = 0, suffix = 0;
     QString rules, path, message;
+    bool delimited = false;
 };
 
 class Decoder {

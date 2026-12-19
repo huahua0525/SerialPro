@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SerialPro VERSION 0.3.0 LANGUAGES CXX)
+project(SerialPro VERSION 0.3.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -35,6 +35,9 @@ endforeach()
 qt_add_resources(parsing "schemas" PREFIX "/schemas" BASE "${protobuf_SOURCE_DIR}/src" FILES ${schema_files})
 qt_add_resources(parsing "protobuf_license" PREFIX "/protobuf" BASE "${protobuf_SOURCE_DIR}"
     FILES "${protobuf_SOURCE_DIR}/LICENSE")
+
+qt_add_resources(parsing "nanopb" PREFIX "/nanopb" BASE "third_party/nanopb"
+    FILES third_party/nanopb/nanopb.proto third_party/nanopb/LICENSE.txt)
 
 add_library(transport STATIC
     src/transport/bridge.cpp

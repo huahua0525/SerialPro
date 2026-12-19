@@ -3,6 +3,7 @@
 #include <google/protobuf/dynamic_message.h>
 #include <google/protobuf/descriptor.pb.h>
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
+#include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/text_format.h>
 #include <QDir>
 #include <QFile>
@@ -32,8 +33,9 @@ public:
             QDir::isAbsolutePath(name) || name.split('/').contains("..")) return nullptr;
         auto path = QFileInfo(root.filePath(name)).canonicalFilePath();
         if (path.isEmpty()) {
-            if (!name.startsWith("google/protobuf/")) return nullptr;
-            path = ":/schemas/" + name;
+            if (name == "nanopb.proto") path = ":/nanopb/nanopb.proto";
+            else if (name.startsWith("google/protobuf/")) path = ":/schemas/" + name;
+            else return nullptr;
         } else if (root.relativeFilePath(path).startsWith("../") ||
                    QDir::isAbsolutePath(root.relativeFilePath(path))) return nullptr;
         QFile file(path);
@@ -186,6 +188,16 @@ QString Decoder::decode(const QByteArray &packet) const
             result << field.name+" = "+field.read(bytes);
         }
         return "字段  ·  " + result.join("    ");
+    }
+    if (config.delimited) {
+        if (bytes.isEmpty() || bytes.size() > std::numeric_limits<int>::max())
+            return "解析失败 · 无效的长度前缀报文";
+        pb::io::CodedInputStream input(reinterpret_cast<const uint8_t *>(bytes.data()),int(bytes.size()));
+        int length;
+        if (!input.ReadVarintSizeAsInt(&length) || input.CurrentPosition() > 5 ||
+            length != bytes.size()-input.CurrentPosition())
+            return "解析失败 · Varint 长度前缀与消息长度不符";
+        bytes = bytes.sliced(input.CurrentPosition());
     }
     auto &schema = *data->schema;
     std::unique_ptr<pb::Message> message(schema.prototype->New());

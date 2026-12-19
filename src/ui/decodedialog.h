@@ -1,9 +1,10 @@
-﻿#pragma once
+#pragma once
 #include "parsing/decoder.h"
 #include <QDialog>
 
 class Preferences;
 class QComboBox;
+class QCheckBox;
 class QSpinBox;
 class QPlainTextEdit;
 class QLineEdit;
@@ -20,6 +21,7 @@ private:
     QComboBox *mode, *direction, *message;
     QSpinBox *prefix, *suffix;
     QLineEdit *path;
+    QCheckBox *delimited;
     QPlainTextEdit *rules, *result;
     QLabel *notice;
 };

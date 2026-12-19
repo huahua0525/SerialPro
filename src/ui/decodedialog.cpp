@@ -2,6 +2,7 @@
 #include "preferences.h"
 #include <QBoxLayout>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -26,6 +27,7 @@ DecodeSettings DecodeDialog::restore(const Preferences &prefs)
     s.rules = prefs.value("decode/rules").toString();
     s.path = prefs.value("decode/path").toString();
     s.message = prefs.value("decode/message").toString();
+    s.delimited = prefs.value("decode/delimited").toBool();
     return s;
 }
 
@@ -38,12 +40,13 @@ void DecodeDialog::save(Preferences &prefs, const DecodeSettings &s)
     prefs.store("decode/rules",s.rules);
     prefs.store("decode/path",s.path);
     prefs.store("decode/message",s.message);
+    prefs.store("decode/delimited",s.delimited);
 }
 
 DecodeSettings DecodeDialog::settings() const
 {
     return {DecodeSettings::Mode(mode->currentIndex()),direction->currentData().toString(),
-            prefix->value(),suffix->value(),rules->toPlainText(),path->text(),message->currentText()};
+            prefix->value(),suffix->value(),rules->toPlainText(),path->text(),message->currentText(),delimited->isChecked()};
 }
 
 void DecodeDialog::loadMessages(const QString &selected)
@@ -81,7 +84,7 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     top->addWidget(label("解析方式","heading"));
     mode = new QComboBox;
     mode->setObjectName("decodeMode");
-    mode->addItems({"关闭","自定义字段","Protobuf"});
+    mode->addItems({"关闭","自定义字段","Protobuf / nanopb"});
     top->addWidget(mode,1);
     top->addSpacing(12);
     top->addWidget(label("数据来源","heading"));
@@ -141,7 +144,10 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     message->setPlaceholderText("选择根消息类型");
     message->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     form->addRow("根消息",message);
-    form->addRow(label("每个分包应包含一条二进制消息。依赖文件按所选文件的目录查找。\n协议文件更新后，重新导入即可刷新类型。","muted"));
+    delimited = new QCheckBox("包含 Varint 长度前缀（pb_encode_delimited）");
+    delimited->setChecked(s.delimited);
+    form->addRow("消息格式",delimited);
+    form->addRow(label("已内置 nanopb.proto，优先使用协议目录中的同名文件。每个分包对应一条消息。","muted"));
     pages->addWidget(proto);
     layout->addWidget(pages,1);
     notice = label({},"notice");
@@ -162,7 +168,7 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     result->setPlaceholderText("试解析只在本地运行，不会发送数据");
     layout->addWidget(result,1);
     auto actions = new QHBoxLayout;
-    auto license = new QPushButton("Protobuf 许可");
+    auto license = new QPushButton("开源许可");
     license->setObjectName("tool");
     actions->addWidget(license);
     actions->addStretch();
@@ -175,7 +181,14 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     for (auto button : findChildren<QPushButton *>()) button->setAutoDefault(false);
     connect(license,&QPushButton::clicked,this,[this] {
         QFile file(":/protobuf/LICENSE");
-        if (file.open(QIODevice::ReadOnly)) QMessageBox::information(this,"Protobuf",QString::fromUtf8(file.readAll()));
+        QFile nanopb(":/nanopb/LICENSE.txt");
+        if (file.open(QIODevice::ReadOnly) && nanopb.open(QIODevice::ReadOnly)) {
+            QMessageBox box(this);
+            box.setWindowTitle("开源许可");
+            box.setText("Protobuf 3.21.12   ·   nanopb 0.4.9.3");
+            box.setDetailedText(QString::fromUtf8(file.readAll())+"\n\n"+QString::fromUtf8(nanopb.readAll()));
+            box.exec();
+        }
     });
     connect(browse,&QPushButton::clicked,this,[this] {
         auto file = QFileDialog::getOpenFileName(this,"导入 Protobuf 定义",path->text(),"Protobuf (*.proto)");

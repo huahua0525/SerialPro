@@ -98,6 +98,13 @@ AT+STATUS?
 
 每个有效载荷应为一条完整的二进制 Protobuf 消息。请先设置串口分包方式。固定长度的包头、长度字段和包尾可用跳过字节数排除。TCP 的一次读取可能包含半条或多条消息，转发端 IN 不会自动重组 TCP 流。Protobuf 消息通常不携带根类型，选错类型也可能得到看似有效的结果。
 
+### nanopb
+
+在“Protobuf / nanopb”中导入设备的业务协议文件，选择根消息。软件内置 [nanopb 0.4.9.3](https://github.com/nanopb/nanopb/tree/nanopb-0.4.9.3) 的 `generator/proto/nanopb.proto`，支持 `import "nanopb.proto";` 和 `(nanopb).max_size`、`(nanopb).max_count` 等选项。协议目录中的同名文件优先。原始定义和许可位于 [third_party/nanopb](third_party/nanopb/)。工具按 Protobuf 消息结构解码，不生成 C 代码，也不按设备侧静态数组容量截断字段。
+
+- 使用 `pb_encode` 时保持“包含 Varint 长度前缀”关闭。
+- 使用 `pb_encode_delimited` 时勾选该项。解析器先跳过配置的固定包头和包尾，再读取变长长度并校验剩余字节数。每个分包仍需包含一条完整消息，不自动拆分连续消息。
+
 ## 通信记录
 
 “记录目录”打开系统应用数据目录下的 logs 文件夹。按本地日期、小时和主串口分别存储，例如 `logs/2026-12-18/23/SerialPro-COM200.jsonl`。同一小时重连会追加到原文件。跨小时或跨天时，根据每条报文的时间切换文件。

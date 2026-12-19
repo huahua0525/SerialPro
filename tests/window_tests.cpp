@@ -109,6 +109,56 @@ private slots:
         proto.close();
         QVERIFY(Decoder(s).error().contains("设备.proto"));
     }
+    void nanopbPackets() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile proto(dir.filePath("sample.proto"));
+        QVERIFY(proto.open(QIODevice::WriteOnly));
+        proto.write(R"(syntax="proto3";
+            import "nanopb.proto";
+            message Reading {
+                uint32 id = 1;
+                sint32 value = 2;
+                uint32 time = 3;
+                string name = 4 [(nanopb).max_size = 20];
+                repeated uint32 data = 5 [(nanopb).max_count = 6];
+            }
+            message Packet { oneof payload { bytes raw = 1; Reading reading = 2; } })");
+        proto.close();
+        DecodeSettings s;
+        s.mode = DecodeSettings::Protobuf;
+        s.path = proto.fileName();
+        s.message = "Packet";
+        Decoder plain(s);
+        QVERIFY2(plain.error().isEmpty(),qPrintable(plain.error()));
+        QCOMPARE(plain.messages(),QStringList({"Reading","Packet"}));
+        // Wire fixtures from nanopb 0.4.9.3, with and without PB_ENCODE_DELIMITED.
+        const auto bytes = QByteArray::fromHex("120808D209103118AE2C");
+        auto output = plain.decode(bytes);
+        QVERIFY(output.contains("reading {"));
+        QVERIFY(output.contains("id: 1234"));
+        QVERIFY(output.contains("value: -25"));
+        QVERIFY(output.contains("time: 5678"));
+
+        s.delimited = true;
+        s.prefix = s.suffix = 1;
+        Decoder framed(s);
+        QCOMPARE(framed.decode(QByteArray::fromHex("AA0A120808D209103118AE2C55")),output);
+        for (auto malformed : {"AA55","AA8055","AA020855","AA000055"})
+            QVERIFY(framed.decode(QByteArray::fromHex(malformed)).startsWith("解析失败"));
+        const auto longPacket = QByteArray::fromHex("0A8001")+QByteArray(128,'a');
+        QCOMPARE(framed.decode(QByteArray::fromHex("AA8301")+longPacket+"!"),plain.decode(longPacket));
+        Preferences prefs(dir.filePath("test.ini"));
+        DecodeDialog::save(prefs,s);
+        DecodeDialog dialog(nullptr,DecodeDialog::restore(prefs));
+        QVERIFY(dialog.settings().delimited);
+        QCOMPARE(dialog.settings().message,s.message);
+        QFile local(dir.filePath("nanopb.proto"));
+        QVERIFY(local.open(QIODevice::WriteOnly));
+        local.write("syntax = broken;");
+        local.close();
+        QVERIFY(Decoder(s).error().contains("nanopb.proto"));
+    }
     void largeDecodedPacket() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
