@@ -1,5 +1,6 @@
 #pragma once
 #include "ansicolor.h"
+#include "parsing/decoder.h"
 #include <QCache>
 #include <mutex>
 #include <QWidget>
@@ -19,10 +20,17 @@ public:
     void reset();
 private:
     void render();
+    void applyDecoder();
+    DecodeSettings decoding;
+    std::shared_ptr<Decoder> decoder;
+    Preferences *preferences = nullptr;
+    QPushButton *decodeButton;
+    QObject *decodeJob = nullptr;
+    qsizetype decodedOffset = 0;
     void clearDisplay();
     void trimHistory();
     void insertHeader(QTextCursor &cursor, const QColor &accent);
-    struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
+    struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; QString decoded; };
     std::mutex queueMutex;
     bool paused = false, firstRow = true;
     QList<Row> rows, batch;

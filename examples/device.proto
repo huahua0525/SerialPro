@@ -1,0 +1,9 @@
+﻿syntax = "proto3";
+package demo;
+
+// HEX sample: 08 96 01 12 03 41 42 43 18 31
+message Device {
+  uint32 id = 1;
+  string name = 2;
+  sint32 temperature = 3;
+}

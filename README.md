@@ -71,6 +71,33 @@ AT+STATUS?
 
 文本和 HEX 均显示完整单包。超长行会分段排版，即使关闭自动换行也可能另起一行，复制时会去掉排版添加的换行。历史按整包清理。暂停显示或持续高负载导致显示队列满时，监视器会跳过后续整条记录并在底部累计省略条数。
 
+## 报文解析
+
+点击监视器右下角的“报文解析”。默认关闭。选择自定义字段或 Protobuf、数据来源和需要跳过的首尾字节数。可以先粘贴完整报文的 HEX，点击“试解析”查看结果，不会发送数据。点击“应用解析”后，新报文下方显示解析结果。按钮会显示当前模式，再次点击可修改或关闭。设置随软件自动保存。
+
+默认解析主串口 RX，也可以选择 TX、IN、OUT 或全部收发。RAW 残包不解析。跳过的字节仅影响解析视图，原文、日志与转发不变。解析只针对进入监视器的记录，暂停或过载期间被跳过的记录也不会解析。
+
+### 自定义字段
+
+每行依次填写字段名、从有效载荷起点计算的十进制字节偏移、类型。hex 和 utf8 还需要字节长度。名称不能重复，# 开始的内容为注释。例如输入以下规则，首尾跳过均设为 0，试解析 `03 FE FF 12 34 41 42 43`。
+
+```text
+设备号 0 u8
+温度 1 i16le
+状态 3 u16be
+名称 5 utf8 3
+```
+
+结果为设备号 3、温度 -2、状态 4660、名称 ABC。u 和 i 分别表示无符号和有符号整数，支持 8、16、32、64 位。浮点数使用 f32 或 f64。多字节数字必须添加 le（小端）或 be（大端）。字段越界时显示错误。
+
+### Protobuf
+
+导入 [device.proto](examples/device.proto)，选择 `demo.Device`，首尾均跳过 0 字节，试解析 `08 96 01 12 03 41 42 43 18 31`。结果应包含 id 150、name "ABC" 和 temperature -25。
+
+支持 proto2、proto3。导入时列出文件中的消息及嵌套类型，只有一种时自动选中。依赖文件按导入文件所在目录及子目录中的相对路径查找，内置常见 google/protobuf 标准定义。配置保存协议文件路径及根消息全名，请保留依赖文件。文件变更后重新导入，文件缺失或内容无效时按钮显示“解析异常”。
+
+每个有效载荷应为一条完整的二进制 Protobuf 消息。请先设置串口分包方式。固定长度的包头、长度字段和包尾可用跳过字节数排除。TCP 的一次读取可能包含半条或多条消息，转发端 IN 不会自动重组 TCP 流。Protobuf 消息通常不携带根类型，选错类型也可能得到看似有效的结果。
+
 ## 通信记录
 
 “记录目录”打开系统应用数据目录下的 logs 文件夹。按本地日期、小时和主串口分别存储，例如 `logs/2026-12-18/23/SerialPro-COM200.jsonl`。同一小时重连会追加到原文件。跨小时或跨天时，根据每条报文的时间切换文件。
@@ -95,13 +122,15 @@ AT+STATUS?
 
 ## 构建和验证
 
-需要 CMake 3.21+、C++17 编译器、Qt 6.5+ 的 Widgets、Network、SerialPort 和 Test 模块。让 Qt、编译器及 Ninja 的可执行文件位于 PATH，替换下方 Qt 安装前缀。
+需要 CMake 3.21+、C++17 编译器、Qt 6.5+ 的 Widgets、Concurrent、Network、SerialPort 和 Test 模块。让 Qt、编译器及 Ninja 的可执行文件位于 PATH，替换下方 Qt 安装前缀。
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="<Qt kit>" -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+首次配置会下载并校验 Protobuf v21.12 源码，静态编入程序。离线构建可给 CMake 传入 `-DFETCHCONTENT_SOURCE_DIR_PROTOBUF=<已解压的 protobuf-21.12 源码绝对路径>`。运行时无需安装 protoc。
 
 Windows x64 单文件打包使用 Qt MinGW 环境。在项目根目录完成上述 Release 构建后，用 PowerShell 运行 `./packaging/windows/package.ps1`，生成 `dist/SerialPro.exe`。打包需要同一套工具链的 windeployqt、windres 和 g++。
 

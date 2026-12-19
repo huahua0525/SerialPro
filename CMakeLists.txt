@@ -1,12 +1,41 @@
 cmake_minimum_required(VERSION 3.21)
-project(SerialPro VERSION 0.2.8 LANGUAGES CXX)
+project(SerialPro VERSION 0.3.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
     add_compile_options(/utf-8)
 endif()
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network SerialPort)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Network SerialPort)
 qt_standard_project_setup()
+
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+include(FetchContent)
+set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(protobuf_BUILD_PROTOC_BINARIES OFF CACHE BOOL "" FORCE)
+set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
+set(protobuf_WITH_ZLIB OFF CACHE BOOL "" FORCE)
+set(protobuf_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(protobuf_MSVC_STATIC_RUNTIME OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(protobuf
+    URL https://codeload.github.com/protocolbuffers/protobuf/tar.gz/refs/tags/v21.12
+    URL_HASH SHA256=22fdaf641b31655d4b2297f9981fa5203b2866f8332d3c6333f6b0107bb320de)
+FetchContent_MakeAvailable(protobuf)
+set_target_properties(libprotobuf-lite PROPERTIES EXCLUDE_FROM_ALL TRUE)
+set_target_properties(libprotobuf PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+
+add_library(parsing STATIC src/parsing/decoder.cpp)
+target_include_directories(parsing PUBLIC src)
+target_link_libraries(parsing PUBLIC Qt6::Core PRIVATE protobuf::libprotobuf)
+set(schema_files)
+foreach(name any api descriptor duration empty field_mask source_context struct timestamp type wrappers)
+    list(APPEND schema_files "${protobuf_SOURCE_DIR}/src/google/protobuf/${name}.proto")
+endforeach()
+qt_add_resources(parsing "schemas" PREFIX "/schemas" BASE "${protobuf_SOURCE_DIR}/src" FILES ${schema_files})
+qt_add_resources(parsing "protobuf_license" PREFIX "/protobuf" BASE "${protobuf_SOURCE_DIR}"
+    FILES "${protobuf_SOURCE_DIR}/LICENSE")
+
 add_library(transport STATIC
     src/transport/bridge.cpp
     src/framing/framer.cpp
@@ -14,9 +43,9 @@ add_library(transport STATIC
 )
 target_link_libraries(transport PUBLIC Qt6::Network Qt6::SerialPort)
 target_include_directories(transport PUBLIC src)
-add_library(ui STATIC src/ui/window.cpp src/ui/monitor.cpp src/ui/ansicolor.cpp src/ui/theme.cpp src/ui/preferences.cpp)
+add_library(ui STATIC src/ui/decodedialog.cpp src/ui/window.cpp src/ui/monitor.cpp src/ui/ansicolor.cpp src/ui/theme.cpp src/ui/preferences.cpp)
 qt_add_resources(ui "controls" PREFIX "/" BASE "src/ui" FILES src/ui/check.svg src/ui/down.svg)
-target_link_libraries(ui PUBLIC transport Qt6::Widgets)
+target_link_libraries(ui PUBLIC transport parsing Qt6::Widgets PRIVATE Qt6::Concurrent)
 qt_add_executable(SerialPro WIN32 MACOSX_BUNDLE src/main.cpp)
 target_link_libraries(SerialPro PRIVATE ui)
 include(CTest)

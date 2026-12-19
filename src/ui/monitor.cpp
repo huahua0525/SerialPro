@@ -1,4 +1,7 @@
 #include "monitor.h"
+#include "decodedialog.h"
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include "theme.h"
 #include "preferences.h"
 #include <QPainter>
@@ -180,6 +183,17 @@ Monitor::Monitor()
     routeCounts = new QLabel;
     routeCounts->setObjectName("muted");
     status->addWidget(routeCounts);
+    decodeButton = new QPushButton("报文解析");
+    decodeButton->setObjectName("filter");
+    status->addSpacing(8);
+    status->addWidget(decodeButton);
+    connect(decodeButton,&QPushButton::clicked,this,[this] {
+        DecodeDialog dialog(this,decoding);
+        if (dialog.exec() != QDialog::Accepted) return;
+        decoding = dialog.settings();
+        applyDecoder();
+        if (preferences) DecodeDialog::save(*preferences,decoding);
+    });
     layout->addLayout(status);
     connect(clear,&QPushButton::clicked,this,[this] {
         clearDisplay();
@@ -203,6 +217,9 @@ Monitor::Monitor()
 
 void Monitor::bindSettings(Preferences &preferences)
 {
+    this->preferences = &preferences;
+    decoding = DecodeDialog::restore(preferences);
+    applyDecoder();
     preferences.bind("display/text",text);
     preferences.bind("display/timestamp",stamp);
     preferences.bind("display/ansi",color);
@@ -210,9 +227,30 @@ void Monitor::bindSettings(Preferences &preferences)
     preferences.bind("display/follow",follow);
 }
 
+void Monitor::applyDecoder()
+{
+    decoder.reset();
+    decodeButton->setText("报文解析");
+    decodeButton->setToolTip("配置自定义字段或导入 .proto");
+    if (decoding.mode == DecodeSettings::Off) return;
+    auto next = std::make_shared<Decoder>(decoding);
+    if (!next->error().isEmpty()) {
+        decodeButton->setText("解析异常");
+        decodeButton->setToolTip(next->error());
+        return;
+    }
+    decoder = next;
+    decodeButton->setText(decoding.mode == DecodeSettings::Fields ? "字段解析" : "Protobuf");
+    decodeButton->setToolTip(decoding.direction + " · " +
+        (decoding.mode == DecodeSettings::Fields ? decoding.rules : decoding.message));
+}
+
 void Monitor::clearDisplay()
 {
     continuation->stop();
+    delete decodeJob;
+    decodeJob = nullptr;
+    decodedOffset = 0;
     batch.clear();
     offset = removedBlocks = 0;
     gapAfterBatch = resetStreams = false;
@@ -254,7 +292,7 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
         QMetaObject::invokeMethod(this,&Monitor::render,Qt::QueuedConnection);
     }
     queued += bytes.size();
-    rows.append({time,direction,bytes,endpoint});
+    rows.append({time,direction,bytes,endpoint,{}});
 }
 
 void Monitor::insertHeader(QTextCursor &cursor, const QColor &accent)
@@ -304,6 +342,7 @@ void Monitor::trimHistory()
 
 void Monitor::render()
 {
+    if (decodeJob) return;
     if (batch.isEmpty()) {
         std::unique_lock lock(queueMutex);
         batch.swap(rows);
@@ -324,6 +363,23 @@ void Monitor::render()
             if (gapAfterBatch) streams.clear();
             return;
         }
+        if (decoder) {
+            // Only one display batch in flight. No worker touches widgets or the I/O queue.
+            auto job = new QFutureWatcher<QList<Row>>(this);
+            decodeJob = job;
+            connect(job,&QFutureWatcherBase::finished,this,[this,job] {
+                batch = job->result();
+                decodeJob = nullptr;
+                job->deleteLater();
+                render();
+            });
+            job->setFuture(QtConcurrent::run([parser=decoder,work=std::move(batch)]() mutable {
+                for (auto &row : work)
+                    if (parser->accepts(row.direction)) row.decoded = parser->decode(row.bytes);
+                return std::move(work);
+            }));
+            return;
+        }
     }
     QElapsedTimer elapsed;
     elapsed.start();
@@ -337,7 +393,7 @@ void Monitor::render()
         const Row &r = batch.constFirst();
         const QColor accent(r.direction == "RX" ? "#74dfbd" : r.direction == "TX" ? "#91bbff" :
                             r.direction == "IN" ? "#c6acff" : r.direction == "OUT" ? "#ffca78" : "#ef938e");
-        if (!offset) {
+        if (!offset && !decodedOffset) {
             packetHex = hex->isChecked();
             packetColor = color->isChecked();
             insertHeader(cursor,accent);
@@ -346,30 +402,50 @@ void Monitor::render()
         qsizetype size = std::min<qsizetype>(packetHex ? 4096 : 8192,r.bytes.size()-offset);
         if (!packetHex && offset+size < r.bytes.size() && r.bytes.at(offset+size-1) == '\r'
             && r.bytes.at(offset+size) == '\n') ++size;
-        if (offset && !cursor.atBlockStart() && (packetHex || cursor.positionInBlock() >= 8192)) {
+        if (size && offset && !cursor.atBlockStart() && (packetHex || cursor.positionInBlock() >= 8192)) {
             auto previous = cursor.block();
             cursor.insertBlock();
             previous.setUserState(softBreak);
         }
-        const auto bytes = r.bytes.mid(offset,size);
-        if (packetHex) {
-            QTextCharFormat highlight;
-            highlight.setForeground(accent);
-            auto encoded = bytes.toHex(' ').toUpper();
-            if (offset+size < r.bytes.size()) encoded += ' ';
-            cursor.insertText(QString::fromLatin1(encoded),highlight);
-        } else {
-            const QString key = r.direction + "/" + r.endpoint;
-            auto stream = streams.object(key);
-            if (!stream) {
-                stream = new AnsiColor;
-                streams.insert(key,stream);
+        if (size) {
+            const auto bytes = r.bytes.mid(offset,size);
+            if (packetHex) {
+                QTextCharFormat highlight;
+                highlight.setForeground(accent);
+                auto encoded = bytes.toHex(' ').toUpper();
+                if (offset+size < r.bytes.size()) encoded += ' ';
+                cursor.insertText(QString::fromLatin1(encoded),highlight);
+            } else {
+                const QString key = r.direction + "/" + r.endpoint;
+                auto stream = streams.object(key);
+                if (!stream) {
+                    stream = new AnsiColor;
+                    streams.insert(key,stream);
+                }
+                stream->insert(cursor,bytes,packetColor,accent);
             }
-            stream->insert(cursor,bytes,packetColor,accent);
         }
         budget -= size;
         offset += size;
         if (offset == r.bytes.size()) {
+            if (!r.decoded.isEmpty()) {
+                if (!decodedOffset) cursor.insertBlock();
+                else if (cursor.positionInBlock() >= 8192) {
+                    auto previous = cursor.block();
+                    cursor.insertBlock();
+                    previous.setUserState(softBreak);
+                }
+                QTextCharFormat format;
+                format.setForeground(QColor(r.decoded.startsWith("解析失败") ? "#f3b879" : "#81e6c4"));
+                auto count = std::min<qsizetype>(8192,r.decoded.size()-decodedOffset);
+                if (r.decoded.at(decodedOffset+count-1).isHighSurrogate() &&
+                    decodedOffset+count < r.decoded.size()) ++count;
+                cursor.insertText(r.decoded.mid(decodedOffset,count),format);
+                decodedOffset += count;
+                budget -= count;
+                if (decodedOffset < r.decoded.size()) continue;
+            }
+            decodedOffset = 0;
             offset = 0;
             batch.removeFirst();
             if (std::exchange(resetStreams,false)) streams.clear();

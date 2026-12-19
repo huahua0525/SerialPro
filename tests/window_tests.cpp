@@ -1,4 +1,6 @@
 #include "ui/window.h"
+#include "ui/decodedialog.h"
+#include "ui/theme.h"
 #include "ui/monitor.h"
 #include <QtTest>
 #include <QComboBox>
@@ -20,6 +22,137 @@
 class WindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void customFields() {
+        DecodeSettings s;
+        s.mode = DecodeSettings::Fields;
+        s.prefix = s.suffix = 1;
+        s.rules = "温度 0 i16le\n编号 2 u16be\n电压 4 f32le\n名称 8 utf8 3\n原文 11 hex 2";
+        Decoder d(s);
+        QVERIFY2(d.error().isEmpty(),qPrintable(d.error()));
+        QVERIFY(d.accepts("RX"));
+        QVERIFY(!d.accepts("TX"));
+        QVERIFY(!d.accepts("RAW"));
+        QCOMPARE(d.decode(QByteArray::fromHex("AA FEFF 1234 0000C03F E6B58B 00FF 55")),
+                 "字段  ·  温度 = -2    编号 = 4660    电压 = 1.5    名称 = 测    原文 = 00 FF");
+        QVERIFY(d.decode("aa").contains("超出"));
+        QVERIFY(d.decode("a").contains("包头"));
+        s.rules = "id 0 u64be";
+        QVERIFY(Decoder(s).decode(QByteArray(10,char(255))).endsWith("18446744073709551615"));
+        for (auto rule : {"x 1 u32","x -1 i8","x 0 hex 0","x 0 u8\nx 1 u8","x 0 utf8"}) {
+            s.rules = rule;
+            QVERIFY(!Decoder(s).error().isEmpty());
+        }
+    }
+    void protobufPackets() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QFile::exists(":/protobuf/LICENSE"));
+        QFile child(dir.filePath("child.proto"));
+        QVERIFY(child.open(QIODevice::WriteOnly));
+        child.write(R"(syntax="proto3"; message Child { string name = 1; })");
+        child.close();
+        QFile proto(dir.filePath("设备.proto"));
+        QVERIFY(proto.open(QIODevice::WriteOnly));
+        proto.write(R"(syntax="proto3"; package demo;
+            import "child.proto";
+            import "google/protobuf/timestamp.proto";
+            message Device {
+              uint32 id = 1;
+              Child child = 2;
+              repeated sint32 values = 3;
+              google.protobuf.Timestamp time = 4;
+              message Inner { string text = 1; }
+            }
+            message Other { bool valid = 1; })");
+        proto.close();
+        DecodeSettings s;
+        s.mode = DecodeSettings::Protobuf;
+        s.path = proto.fileName();
+        s.message = "demo.Device";
+        Decoder d(s);
+        QVERIFY2(d.error().isEmpty(),qPrintable(d.error()));
+        QCOMPARE(d.messages(),QStringList({"demo.Device","demo.Device.Inner","demo.Other"}));
+        auto bytes = QByteArray::fromHex("089601 12050A03E6B58B 1A020102 22020801");
+        auto output = d.decode(bytes);
+        for (auto part : {"id: 150","name: \"测\"","values: -1","values: 1","seconds: 1"})
+            QVERIFY2(output.contains(part),qPrintable(output));
+        QVERIFY(d.decode(bytes.chopped(1)).contains("解析失败"));
+        Monitor parent;
+        parent.setStyleSheet(Theme::stylesheet());
+        DecodeDialog dialog(&parent,s);
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        QCOMPARE(dialog.findChild<QComboBox *>("rootMessage")->currentText(),s.message);
+        dialog.findChild<QLineEdit *>("sampleHex")->setText(bytes.toHex(' '));
+        dialog.findChild<QPushButton *>("apply")->click();
+        QCOMPARE(dialog.findChild<QPlainTextEdit *>("preview")->toPlainText(),output);
+        QVERIFY(dialog.grab().save("protobuf.png"));
+        Preferences prefs(dir.filePath("settings.ini"));
+        DecodeDialog::save(prefs,s);
+        prefs.flush();
+        Preferences restored(dir.filePath("settings.ini"));
+        Monitor m;
+        m.bindSettings(restored);
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        for (auto direction : {"RX","TX","RX"})
+            m.add(QDateTime::currentDateTime(),direction,bytes,"COM1");
+        QTRY_COMPARE(console->toPlainText().count("id: 150"),2);
+        QCOMPARE(console->toPlainText().count("08 96 01"),3);
+        m.add(QDateTime::currentDateTime(),"RX",bytes,"COM1");
+        m.reset();
+        QTest::qWait(100);
+        QVERIFY(console->toPlainText().isEmpty());
+        s.message = "missing";
+        QVERIFY(!Decoder(s).error().isEmpty());
+        QVERIFY(proto.open(QIODevice::WriteOnly));
+        proto.write("syntax = broken;");
+        proto.close();
+        QVERIFY(Decoder(s).error().contains("设备.proto"));
+    }
+    void largeDecodedPacket() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Preferences prefs(dir.filePath("settings.ini"));
+        DecodeSettings s;
+        s.mode = DecodeSettings::Fields;
+        s.rules = "data 0 utf8 1048576";
+        DecodeDialog::save(prefs,s);
+        Monitor m;
+        m.bindSettings(prefs);
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        m.findChild<QPushButton *>("textMode")->click();
+        const auto bytes = QByteArray("abcdefgh").repeated(131072);
+        const auto now = QDateTime::currentDateTime();
+        m.add(now,"RX",bytes,"COM1");
+        m.add(now,"TX","done","COM1");
+        QTRY_COMPARE_WITH_TIMEOUT(console->document()->lastBlock().text(),QString("done"),10000);
+        auto shown = console->toPlainText().remove('\n');
+        QCOMPARE(shown.count("RECV"),1);
+        QCOMPARE(shown.count("字段"),1);
+        QVERIFY(shown.contains(QString::fromLatin1(bytes)+"字段  ·  data = "+QString::fromLatin1(bytes)));
+        m.reset();
+        m.add(now,"RX",bytes,"COM1");
+        QCoreApplication::processEvents();
+        m.reset();
+        m.add(now,"TX","fresh","COM1");
+        QTRY_VERIFY(console->toPlainText().endsWith("fresh"));
+        QTest::qWait(100);
+        QVERIFY(!console->toPlainText().contains("RECV"));
+    }
+    void decodeDialog() {
+        Monitor m;
+        m.setStyleSheet(Theme::stylesheet());
+        DecodeSettings s;
+        s.mode = DecodeSettings::Fields;
+        s.rules = "编号 0 u8\n温度 1 i16le";
+        DecodeDialog dialog(&m,s);
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        dialog.findChild<QLineEdit *>("sampleHex")->setText("03 FE FF");
+        dialog.findChild<QPushButton *>("apply")->click();
+        QCOMPARE(dialog.findChild<QPlainTextEdit *>("preview")->toPlainText(),"字段  ·  编号 = 3    温度 = -2");
+        QVERIFY(dialog.grab().save("decoder.png"));
+    }
     void tcpPeerLabels() {
         QTemporaryDir data;
         QVERIFY(data.isValid());
