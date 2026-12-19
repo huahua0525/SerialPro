@@ -34,11 +34,11 @@ private slots:
         QVERIFY(!d.accepts("TX"));
         QVERIFY(!d.accepts("RAW"));
         QCOMPARE(d.decode(QByteArray::fromHex("AA FEFF 1234 0000C03F E6B58B 00FF 55")),
-                 "字段  ·  温度 = -2    编号 = 4660    电压 = 1.5    名称 = 测    原文 = 00 FF");
+                 "{\n  \"温度\": -2,\n  \"编号\": 4660,\n  \"电压\": 1.5,\n  \"名称\": \"测\",\n  \"原文\": \"00 FF\"\n}");
         QVERIFY(d.decode("aa").contains("超出"));
         QVERIFY(d.decode("a").contains("包头"));
         s.rules = "id 0 u64be";
-        QVERIFY(Decoder(s).decode(QByteArray(10,char(255))).endsWith("18446744073709551615"));
+        QVERIFY(Decoder(s).decode(QByteArray(10,char(255))).contains("18446744073709551615"));
         for (auto rule : {"x 1 u32","x -1 i8","x 0 hex 0","x 0 u8\nx 1 u8","x 0 utf8"}) {
             s.rules = rule;
             QVERIFY(!Decoder(s).error().isEmpty());
@@ -75,8 +75,11 @@ private slots:
         QCOMPARE(d.messages(),QStringList({"demo.Device","demo.Device.Inner","demo.Other"}));
         auto bytes = QByteArray::fromHex("089601 12050A03E6B58B 1A020102 22020801");
         auto output = d.decode(bytes);
-        for (auto part : {"id: 150","name: \"测\"","values: -1","values: 1","seconds: 1"})
-            QVERIFY2(output.contains(part),qPrintable(output));
+        const auto object = QJsonDocument::fromJson(output.toUtf8()).object().value("demo.Device").toObject();
+        QCOMPARE(object.value("id").toInt(),150);
+        QCOMPARE(object.value("child").toObject().value("name").toString(),"测");
+        QCOMPARE(object.value("values").toArray(),QJsonArray({-1,1}));
+        QCOMPARE(object.value("time").toObject().value("seconds").toInt(),1);
         QVERIFY(d.decode(bytes.chopped(1)).contains("解析失败"));
         Monitor parent;
         parent.setStyleSheet(Theme::stylesheet());
@@ -88,6 +91,12 @@ private slots:
         dialog.findChild<QPushButton *>("apply")->click();
         QCOMPARE(dialog.findChild<QPlainTextEdit *>("preview")->toPlainText(),output);
         QVERIFY(dialog.grab().save("protobuf.png"));
+        auto tree = dialog.findChild<QPlainTextEdit *>("preview");
+        auto values = tree->document()->find("\"values\"");
+        values.setPosition(values.selectionStart());
+        QTest::mouseClick(tree->viewport(),Qt::LeftButton,Qt::NoModifier,tree->cursorRect(values).center()-QPoint(9,0));
+        QVERIFY(tree->toPlainText().contains("[ … ]"));
+        QVERIFY(!tree->toPlainText().contains("-1,"));
         Preferences prefs(dir.filePath("settings.ini"));
         DecodeDialog::save(prefs,s);
         prefs.flush();
@@ -98,7 +107,7 @@ private slots:
         for (auto direction : {"RX","TX","RX"})
             m.add(QDateTime::currentDateTime(),direction,bytes,"COM1");
         QTRY_COMPARE(console->toPlainText().count("08 96 01"),3);
-        QVERIFY(!console->toPlainText().contains("id: 150"));
+        QVERIFY(!console->toPlainText().contains("\"id\": 150"));
         QTextCursor hit(console->document());
         for (bool parsed : {true,false,true}) {
             hit = console->document()->find("08 96 01",hit);
@@ -142,10 +151,10 @@ private slots:
         // Wire fixtures from nanopb 0.4.9.3, with and without PB_ENCODE_DELIMITED.
         const auto bytes = QByteArray::fromHex("120808D209103118AE2C");
         auto output = plain.decode(bytes);
-        QVERIFY(output.contains("reading {"));
-        QVERIFY(output.contains("id: 1234"));
-        QVERIFY(output.contains("value: -25"));
-        QVERIFY(output.contains("time: 5678"));
+        QVERIFY(output.contains("\"reading\": {"));
+        QVERIFY(output.contains("\"id\": 1234"));
+        QVERIFY(output.contains("\"value\": -25"));
+        QVERIFY(output.contains("\"time\": 5678"));
 
         s.delimited = true;
         s.prefix = s.suffix = 1;
@@ -217,11 +226,51 @@ private slots:
         auto bubble = console->findChild<QPlainTextEdit *>("decodeBubble");
         QVERIFY(bubble->isVisible());
         QCOMPARE(bubble->toPlainText(),Decoder(s).decode(bytes));
-        QVERIFY(bubble->toPlainText().contains("token: 1"));
+        QCOMPARE(bubble->toPlainText(),QString("{\n  \"TypePacket\": {\n    \"acquire\": {\n"
+                 "      \"a\": 305419896,\n      \"b\": 305419896,\n      \"c\": 305419896,\n"
+                 "      \"token\": 1\n    }\n  }\n}"));
+        QVERIFY(!bubble->window()->testAttribute(Qt::WA_TransparentForMouseEvents));
         move(106);
         QVERIFY(bubble->isVisible());
         move(107);
-        QVERIFY(!bubble->isVisible());
+        QTest::qWait(70);
+        QVERIFY(bubble->isVisible());
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(console->viewport(),&leave);
+        QEnterEvent enter(QPointF(4,4),QPointF(4,4),QPointF(4,4));
+        QApplication::sendEvent(bubble->window(),&enter);
+        QTest::qWait(420);
+        QVERIFY(bubble->isVisible());
+        auto toggle = [bubble](const QString &key) {
+            auto field = bubble->document()->find(key);
+            field.setPosition(field.selectionStart());
+            auto pos = bubble->cursorRect(field).center() - QPoint(9,0);
+            QTest::mouseClick(bubble->viewport(),Qt::LeftButton,Qt::NoModifier,pos);
+        };
+        toggle("\"acquire\"");
+        QVERIFY(!bubble->toPlainText().contains("token"));
+        toggle("\"TypePacket\"");
+        QVERIFY(!bubble->toPlainText().contains("acquire"));
+        toggle("\"TypePacket\"");
+        QVERIFY(bubble->toPlainText().contains("acquire"));
+        QVERIFY(!bubble->toPlainText().contains("token"));
+        toggle("\"acquire\"");
+        QCOMPARE(bubble->toPlainText(),Decoder(s).decode(bytes));
+        auto selection = bubble->document()->find("\"token\": 1");
+        bubble->setTextCursor(selection);
+        m.add(QDateTime::currentDateTime(),"TX",bytes,"COM201");
+        QTRY_COMPARE(console->toPlainText().count("SEND"),2);
+        QVERIFY(bubble->isVisible());
+        QCOMPARE(bubble->textCursor().selectedText(),"\"token\": 1");
+        if (QGuiApplication::platformName() == "offscreen") {
+            QTest::keyClick(bubble,Qt::Key_C,Qt::ControlModifier);
+            QCOMPARE(QGuiApplication::clipboard()->text(),"\"token\": 1");
+            toggle("\"acquire\"");
+            bubble->window()->findChild<QPushButton *>("copyResult")->click();
+            QCOMPARE(QGuiApplication::clipboard()->text(),Decoder(s).decode(bytes));
+        }
+        QApplication::sendEvent(bubble->window(),&leave);
+        QTRY_VERIFY(!bubble->isVisible());
         move(50);
         move(41);
         QTest::qWait(500);
@@ -265,9 +314,14 @@ private slots:
         QApplication::sendEvent(console->viewport(),&wheel);
         QVERIFY(bubble->verticalScrollBar()->value() > 0);
         QCOMPARE(console->verticalScrollBar()->value(),before);
+        if (QGuiApplication::platformName() == "offscreen") {
+            bubble->selectAll();
+            bubble->copy();
+            QCOMPARE(QGuiApplication::clipboard()->text(),Decoder(s).decode(QByteArray(8192,'a')));
+        }
         QEvent leave(QEvent::Leave);
         QApplication::sendEvent(console->viewport(),&leave);
-        QVERIFY(!bubble->isVisible());
+        QTRY_VERIFY(!bubble->isVisible());
     }
     void customHover() {
         QTemporaryDir dir;
@@ -331,7 +385,7 @@ private slots:
         dialog.show();
         dialog.findChild<QLineEdit *>("sampleHex")->setText("03 FE FF");
         dialog.findChild<QPushButton *>("apply")->click();
-        QCOMPARE(dialog.findChild<QPlainTextEdit *>("preview")->toPlainText(),"字段  ·  编号 = 3    温度 = -2");
+        QCOMPARE(dialog.findChild<QPlainTextEdit *>("preview")->toPlainText(),"{\n  \"编号\": 3,\n  \"温度\": -2\n}");
         QVERIFY(dialog.grab().save("decoder.png"));
     }
     void tcpPeerLabels() {

@@ -1,4 +1,5 @@
 #include "decodedialog.h"
+#include "resulttext.h"
 #include "preferences.h"
 #include <QBoxLayout>
 #include <QComboBox>
@@ -162,9 +163,8 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     preview->setObjectName("apply");
     sample->addWidget(preview);
     layout->addLayout(sample);
-    result = new QPlainTextEdit;
+    result = new ResultText;
     result->setObjectName("preview");
-    result->setReadOnly(true);
     result->setPlaceholderText("试解析只在本地运行，不会发送数据");
     layout->addWidget(result,1);
     auto actions = new QHBoxLayout;
@@ -202,7 +202,7 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
         bool enabled = index != DecodeSettings::Off;
         for (auto w : QList<QWidget *>{direction,prefix,suffix,hex,preview}) w->setEnabled(enabled);
         notice->clear();
-        result->clear();
+        result->setResult({});
         if (index == DecodeSettings::Protobuf && !path->text().isEmpty())
             loadMessages(message->currentText());
     };
@@ -212,8 +212,8 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     connect(preview,&QPushButton::clicked,this,[this,hex] {
         auto input = hex->text().remove(QRegularExpression("\\s+"));
         if (input.isEmpty() || input.size()%2 || input.contains(QRegularExpression("[^0-9a-fA-F]")))
-            return result->setPlainText("请输入成对的十六进制字节");
-        result->setPlainText(Decoder(settings()).decode(QByteArray::fromHex(input.toLatin1())));
+            return result->setResult("请输入成对的十六进制字节");
+        result->setResult(Decoder(settings()).decode(QByteArray::fromHex(input.toLatin1())));
     });
     connect(cancel,&QPushButton::clicked,this,&QDialog::reject);
     connect(apply,&QPushButton::clicked,this,[this] {

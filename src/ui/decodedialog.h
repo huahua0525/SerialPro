@@ -7,6 +7,7 @@ class QComboBox;
 class QCheckBox;
 class QSpinBox;
 class QPlainTextEdit;
+class ResultText;
 class QLineEdit;
 class QLabel;
 
@@ -22,6 +23,7 @@ private:
     QSpinBox *prefix, *suffix;
     QLineEdit *path;
     QCheckBox *delimited;
-    QPlainTextEdit *rules, *result;
+    QPlainTextEdit *rules;
+    ResultText *result;
     QLabel *notice;
 };

@@ -6,6 +6,8 @@
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/text_format.h>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -16,6 +18,7 @@
 #include <limits>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace pb = google::protobuf;
 namespace {
@@ -60,6 +63,68 @@ void collect(const pb::Descriptor *message, QStringList &names)
     if (message->options().map_entry()) return;
     names << QString::fromStdString(message->full_name());
     for (int i=0; i<message->nested_type_count(); ++i) collect(message->nested_type(i),names);
+}
+
+QString quotedValue(const QString &text)
+{
+    const auto encoded = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
+    return QString::fromUtf8(encoded.constData()+1,encoded.size()-2);
+}
+
+QString numericValue(const QString &text)
+{
+    return text.endsWith("inf") || text.endsWith("nan") ? quotedValue(text) : text;
+}
+
+// Keep field names, integer precision and the actual wire fields of nested types.
+void appendMessage(QString &out, const pb::Message &message, int depth)
+{
+    const auto reflection = message.GetReflection();
+    std::vector<const pb::FieldDescriptor *> fields;
+    reflection->ListFields(message,&fields);
+    const QString indent(depth*2,' ');
+    out += "{";
+    bool first = true;
+    for (const auto field : fields) {
+        if (!first) out += ',';
+        first = false;
+        const auto &name = field->is_extension() ? field->full_name() : field->name();
+        out += "\n" + indent + "  \"" + QString::fromStdString(name) + "\": ";
+        const bool repeated = field->is_repeated();
+        const int count = repeated ? reflection->FieldSize(message,field) : 1;
+        if (repeated) out += '[';
+        for (int i=0; i<count; ++i) {
+            if (i) out += ',';
+            if (repeated) out += "\n"+indent+"    ";
+            if (field->cpp_type() == pb::FieldDescriptor::CPPTYPE_MESSAGE) {
+                const auto &child = repeated ? reflection->GetRepeatedMessage(message,field,i)
+                                             : reflection->GetMessage(message,field);
+                appendMessage(out,child,depth+(repeated ? 2 : 1));
+            } else if (field->cpp_type() == pb::FieldDescriptor::CPPTYPE_STRING) {
+                const auto value = repeated ? reflection->GetRepeatedString(message,field,i)
+                                            : reflection->GetString(message,field);
+                if (field->type() == pb::FieldDescriptor::TYPE_BYTES)
+                    out += '"' + QString::fromLatin1(QByteArray::fromStdString(value).toHex(' ').toUpper()) + '"';
+                else out += quotedValue(QString::fromStdString(value));
+            } else {
+                std::string value;
+                pb::TextFormat::PrintFieldValueToString(message,field,repeated ? i : -1,&value);
+                const auto text = QString::fromStdString(value);
+                out += field->cpp_type() == pb::FieldDescriptor::CPPTYPE_ENUM ? quotedValue(text) : numericValue(text);
+            }
+        }
+        if (repeated) out += "\n"+indent+"  ]";
+    }
+    const auto &unknown = reflection->GetUnknownFields(message);
+    if (!unknown.empty()) {
+        std::string text;
+        pb::TextFormat::PrintUnknownFieldsToString(unknown,&text);
+        if (!first) out += ',';
+        out += "\n"+indent+"  \"$unknown\": "+quotedValue(QString::fromStdString(text).trimmed());
+        first = false;
+    }
+    if (!first) out += "\n"+indent;
+    out += '}';
 }
 
 struct Field {
@@ -200,10 +265,12 @@ QString Decoder::decode(const QByteArray &packet, QList<ByteRange> *ranges) cons
         for (const auto &field : data->fields) {
             if (qint64(field.offset)+field.size > bytes.size())
                 return QString("解析失败 · %1 超出有效载荷范围（%2 B）").arg(field.name).arg(bytes.size());
-            result << field.name+" = "+field.read(bytes);
+            const auto value = field.read(bytes);
+            const bool string = field.type == "hex" || field.type == "utf8";
+            result << "  "+quotedValue(field.name)+": "+(string ? quotedValue(value) : numericValue(value));
         }
         if (ranges) *ranges = data->fieldRanges;
-        return "字段  ·  " + result.join("    ");
+        return "{\n"+result.join(",\n")+"\n}";
     }
     if (config.delimited) {
         if (bytes.isEmpty() || bytes.size() > std::numeric_limits<int>::max())
@@ -220,13 +287,12 @@ QString Decoder::decode(const QByteArray &packet, QList<ByteRange> *ranges) cons
     if (bytes.size() > std::numeric_limits<int>::max() ||
         !message->ParsePartialFromArray(bytes.data(),int(bytes.size())) || !message->IsInitialized())
         return "解析失败 · 请检查 "+config.message+"、分包及首尾字节数";
-    pb::TextFormat::Printer printer;
-    printer.SetUseUtf8StringEscaping(true);
-    std::string text;
-    if (!printer.PrintToString(*message,&text)) return "解析失败 · 无法格式化消息";
+    QString result = "{\n  \""+config.message+"\": ";
+    appendMessage(result,*message,1);
+    result += "\n}";
     if (ranges && !bytes.isEmpty()) {
         const auto end = packet.size()-config.suffix;
         ranges->append({end-bytes.size(),end});
     }
-    return config.message+" {\n"+QString::fromStdString(text)+"}";
+    return result;
 }
