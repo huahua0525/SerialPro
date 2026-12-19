@@ -2,6 +2,8 @@
 #include "ui/monitor.h"
 #include <QtTest>
 #include <QComboBox>
+#include <QClipboard>
+#include <QTextBlock>
 #include <QAbstractItemView>
 #include <QPlainTextEdit>
 #include <QPaintEvent>
@@ -261,7 +263,64 @@ private slots:
         QTRY_VERIFY(console->toPlainText().endsWith("\n\n# RECV UTF-8/6 from COM201 <<<\n测试"));
         m.add(t,"OUT",QByteArray(2500,'a'),"UDP [2001:db8::1]:65535");
         QTRY_VERIFY(console->toPlainText().contains("SEND ASCII/2500 to UDP [2001:db8::1]:65535 >>>"));
-        QVERIFY(console->toPlainText().endsWith("[2500 B]"));
+        QVERIFY(console->toPlainText().endsWith(QString(2500,'a')));
+    }
+    void fullPackets() {
+        Monitor m;
+        m.setAttribute(Qt::WA_DontShowOnScreen);
+        m.resize(960,540);
+        m.show();
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        const auto now = QDateTime::currentDateTime();
+        m.findChild<QPushButton *>("textMode")->click();
+        const auto sample = QByteArray(3461,'2') + "tail";
+        m.add(now,"OUT",sample,"TCP 127.0.0.1:5581");
+        QTRY_VERIFY(console->toPlainText().endsWith("SEND ASCII/3465 to TCP 127.0.0.1:5581 >>>\n"+sample));
+        QByteArray bytes(1024*1024,Qt::Uninitialized);
+        for (int i=0; i<bytes.size(); ++i) bytes[i] = char(i);
+        for (bool hex : {false,true}) {
+            m.reset();
+            if (hex) m.findChild<QPushButton *>("hexMode")->click();
+            const auto payload = hex ? bytes : QByteArray("0123456789ABCDEF").repeated(65536);
+            const auto expected = QString::fromLatin1(hex ? payload.toHex(' ').toUpper() : payload);
+            QElapsedTimer elapsed;
+            elapsed.start();
+            int ticks = 0;
+            QTimer heartbeat;
+            connect(&heartbeat,&QTimer::timeout,&m,[&] { ++ticks; });
+            heartbeat.start(5);
+            m.add(now,"RX",payload,"COM201");
+            m.add(now,"TX","OK","COM201");
+            QTRY_VERIFY_WITH_TIMEOUT(console->document()->lastBlock().text() == (hex ? "4F 4B" : "OK"),10000);
+            heartbeat.stop();
+            qInfo() << (hex ? "HEX" : "ASCII") << "1 MiB ms" << elapsed.elapsed() << "heartbeat" << ticks;
+            QVERIFY(ticks > 0);
+            const auto shown = console->toPlainText().section('\n',1).section("\n\n",0,0);
+            QCOMPARE(QString(shown).remove('\n'),expected);
+            if (QGuiApplication::platformName() == "offscreen") {
+                console->selectAll();
+                console->copy();
+                QCOMPARE(QGuiApplication::clipboard()->text().section('\n',1,1),expected);
+            }
+        }
+    }
+    void packetBoundaries() {
+        Monitor m;
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        m.findChild<QPushButton *>("textMode")->click();
+        auto now = QDateTime::currentDateTime();
+        m.add(now,"RX","old","COM201");
+        auto data = QByteArray(8191,'a') + "测" + QByteArray(8188,'b') + "\x1b[31mred";
+        data += QByteArray("\nline").repeated(2500) + "\nend";
+        m.add(now,"RX",data,"COM201");
+        QTRY_VERIFY(console->document()->lastBlock().text() == "end");
+        const auto shown = console->toPlainText();
+        QVERIFY(!shown.contains("old"));
+        QVERIFY(shown.contains("RECV UTF-8/"));
+        QCOMPARE(shown.count("\nline"),2500);
+        QCOMPARE(shown.section('\n',1).section("\nline",0,0).remove('\n'),
+                 QString(8191,'a')+"测"+QString(8188,'b')+"red");
+        QCOMPARE(console->document()->find("red").charFormat().foreground().color(),QColor("#cd0000"));
     }
     void restorePreferences() {
         QTemporaryDir data;

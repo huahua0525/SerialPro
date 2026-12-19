@@ -19,10 +19,18 @@ public:
     void reset();
 private:
     void render();
+    void clearDisplay();
+    void trimHistory();
+    void insertHeader(QTextCursor &cursor, const QColor &accent);
     struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; };
     std::mutex queueMutex;
     bool paused = false, firstRow = true;
-    QList<Row> rows;
+    QList<Row> rows, batch;
+    qsizetype offset = 0;
+    bool packetHex = false, packetColor = false, gapAfterBatch = false, resetStreams = false;
+    QList<qint64> packetStarts;
+    qint64 removedBlocks = 0;
+    QTimer *continuation;
     QCache<QString,AnsiColor> streams{256};
     bool displayGap = false;
     QPlainTextEdit *console;

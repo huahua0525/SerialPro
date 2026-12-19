@@ -2,6 +2,9 @@
 #include "theme.h"
 #include "preferences.h"
 #include <QPainter>
+#include <QElapsedTimer>
+#include <QMimeData>
+#include <QTextBlock>
 #include <QPlainTextEdit>
 #include <algorithm>
 #include <utility>
@@ -13,6 +16,7 @@
 #include <QFontDatabase>
 
 namespace {
+constexpr int softBreak = 1;
 class Console : public QPlainTextEdit {
 public:
     Console()
@@ -28,6 +32,25 @@ public:
 private:
     bool waiting = true;
 protected:
+    QMimeData *createMimeDataFromSelection() const override
+    {
+        // Omit layout-only line breaks when copying a long payload.
+        const auto cursor = textCursor();
+        const int start = cursor.selectionStart(), end = cursor.selectionEnd();
+        QString result;
+        result.reserve(end-start);
+        for (auto block = document()->findBlock(start); block.isValid() && block.position() < end;
+             block = block.next()) {
+            const int first = std::max(0,start-block.position());
+            const int last = std::min(block.length()-1,end-block.position());
+            result += block.text().mid(first,last-first);
+            if (block.position()+block.length() <= end && block.userState() != softBreak)
+                result += '\n';
+        }
+        auto data = new QMimeData;
+        data->setText(result);
+        return data;
+    }
     void paintEvent(QPaintEvent *event) override
     {
         QPlainTextEdit::paintEvent(event);
@@ -108,7 +131,10 @@ Monitor::Monitor()
     color->setToolTip("切换至文本后按报文中的 ANSI 颜色控制码显示文字");
     color->setEnabled(!hex->isChecked());
     connect(hex,&QPushButton::toggled,color,&QPushButton::setDisabled);
-    connect(hex,&QPushButton::toggled,this,[this] { streams.clear(); });
+    connect(hex,&QPushButton::toggled,this,[this] {
+        if (offset) resetStreams = true;
+        else streams.clear();
+    });
     wrap = option("自动换行");
     follow = option("跟随");
     auto divider = new QWidget;
@@ -138,7 +164,7 @@ Monitor::Monitor()
     console = new Console;
     console->setObjectName("console");
     console->setReadOnly(true);
-    console->setMaximumBlockCount(2000);
+    console->setUndoRedoEnabled(false);
     auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
 #ifdef Q_OS_WIN
     font.setFamily("Consolas");
@@ -156,16 +182,19 @@ Monitor::Monitor()
     status->addWidget(routeCounts);
     layout->addLayout(status);
     connect(clear,&QPushButton::clicked,this,[this] {
-        streams.clear();
-        console->clear();
+        clearDisplay();
         std::lock_guard lock(queueMutex);
         firstRow = true;
+        displayGap = false;
         rows.clear();
         queued = 0;
     });
     connect(wrap,&QPushButton::toggled,this,[this](bool on) {
         console->setLineWrapMode(on ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     });
+    continuation = new QTimer(this);
+    continuation->setSingleShot(true);
+    connect(continuation,&QTimer::timeout,this,&Monitor::render);
     auto refresh = new QTimer(this);
     connect(refresh,&QTimer::timeout,this,&Monitor::render);
     refresh->start(50);
@@ -181,9 +210,20 @@ void Monitor::bindSettings(Preferences &preferences)
     preferences.bind("display/follow",follow);
 }
 
+void Monitor::clearDisplay()
+{
+    continuation->stop();
+    batch.clear();
+    offset = removedBlocks = 0;
+    gapAfterBatch = resetStreams = false;
+    packetStarts.clear();
+    streams.clear();
+    console->clear();
+}
+
 void Monitor::reset()
 {
-    streams.clear();
+    clearDisplay();
     counts->clear();
     {
         std::lock_guard lock(queueMutex);
@@ -193,7 +233,6 @@ void Monitor::reset()
         firstRow = true;
         displayGap = false;
     }
-    console->clear();
     render();
 }
 
@@ -205,7 +244,7 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
     if (direction == "TX") tx += bytes.size();
     if (direction == "IN") incoming += bytes.size();
     if (direction == "OUT") outgoing += bytes.size();
-    if (paused || rows.size() >= 200 || queued >= 32768) {
+    if (paused || rows.size() >= 200 || queued >= 8*1024*1024) {
         displayGap = true;
         ++skipped;
         return;
@@ -218,64 +257,107 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
     rows.append({time,direction,bytes,endpoint});
 }
 
+void Monitor::insertHeader(QTextCursor &cursor, const QColor &accent)
+{
+    const auto &r = batch.constFirst();
+    if (cursor.position()) {
+        if (!cursor.atBlockStart()) cursor.insertBlock();
+        cursor.insertBlock();
+    }
+    const bool send = r.direction == "TX" || r.direction == "OUT";
+    const QString action = r.direction == "RAW" ? "RAW" : send ? "SEND" : "RECV";
+    packetStarts.append(removedBlocks + cursor.blockNumber());
+    QString encoding = "HEX";
+    if (!packetHex) {
+        bool ascii = std::all_of(r.bytes.cbegin(),r.bytes.cend(),[](unsigned char c){ return c < 128; });
+        encoding = ascii ? "ASCII" : "UTF-8";
+    }
+    QTextCharFormat meta;
+    meta.setForeground(QColor("#92a4bb"));
+    meta.setProperty(QTextFormat::FontPixelSize,14);
+    if (stamp->isChecked())
+        cursor.insertText(r.time.toString("[yyyy-MM-dd HH:mm:ss.zzz]"),meta);
+    cursor.insertText("# ",meta);
+    QTextCharFormat highlight = meta;
+    highlight.setForeground(accent);
+    cursor.insertText(action,highlight);
+    cursor.insertText(QString(" %1/%2 %3 ").arg(encoding).arg(r.bytes.size()).arg(send ? "to" : "from"),meta);
+    cursor.insertText(r.endpoint,highlight);
+    cursor.insertText(send ? " >>>" : " <<<",meta);
+    cursor.insertBlock();
+}
+
+void Monitor::trimHistory()
+{
+    // Keep whole packets intersecting the last 2000 blocks, including an oversized packet.
+    auto doc = console->document();
+    const auto cutoff = removedBlocks + doc->blockCount() - 2000;
+    while (packetStarts.size() > 1 && packetStarts.at(1) <= cutoff)
+        packetStarts.removeFirst();
+    if (packetStarts.first() == removedBlocks) return;
+    QTextCursor trim(doc);
+    trim.setPosition(doc->findBlockByNumber(packetStarts.first()-removedBlocks).position(),
+                     QTextCursor::KeepAnchor);
+    trim.removeSelectedText();
+    removedBlocks = packetStarts.first();
+}
+
 void Monitor::render()
 {
-    QList<Row> batch;
-    std::unique_lock lock(queueMutex);
-    batch.swap(rows);
-    queued = 0;
-    const bool gap = std::exchange(displayGap,false);
-    const auto received = rx, sent = tx, inBytes = incoming, outBytes = outgoing, omitted = skipped;
-    lock.unlock();
-    if (!batch.isEmpty() || gap || counts->text().isEmpty()) {
-        counts->setText(QString("主串口 &nbsp;&nbsp; <b style='color:#74dfbd'>↓ RX</b> &nbsp;%1 B "
-                                "&nbsp;&nbsp;&nbsp; <b style='color:#91bbff'>↑ TX</b> &nbsp;%2 B")
-                        .arg(received).arg(sent));
-        routeCounts->setText(QString("转发端 &nbsp;&nbsp; <b style='color:#c6acff'>↓ IN</b> &nbsp;%1 B "
-                                     "&nbsp;&nbsp;&nbsp; <b style='color:#ffca78'>↑ OUT</b> &nbsp;%2 B"
-                                     "&nbsp;&nbsp;&nbsp;&nbsp; 省略 %3 条")
-                             .arg(inBytes).arg(outBytes).arg(omitted));
-    }
     if (batch.isEmpty()) {
-        if (gap) streams.clear();
-        return;
+        std::unique_lock lock(queueMutex);
+        batch.swap(rows);
+        queued = 0;
+        gapAfterBatch = std::exchange(displayGap,false);
+        const auto received = rx, sent = tx, inBytes = incoming, outBytes = outgoing, omitted = skipped;
+        lock.unlock();
+        if (!batch.isEmpty() || gapAfterBatch || counts->text().isEmpty()) {
+            counts->setText(QString("主串口 &nbsp;&nbsp; <b style='color:#74dfbd'>↓ RX</b> &nbsp;%1 B "
+                                    "&nbsp;&nbsp;&nbsp; <b style='color:#91bbff'>↑ TX</b> &nbsp;%2 B")
+                            .arg(received).arg(sent));
+            routeCounts->setText(QString("转发端 &nbsp;&nbsp; <b style='color:#c6acff'>↓ IN</b> &nbsp;%1 B "
+                                         "&nbsp;&nbsp;&nbsp; <b style='color:#ffca78'>↑ OUT</b> &nbsp;%2 B"
+                                         "&nbsp;&nbsp;&nbsp;&nbsp; 省略 %3 条")
+                                 .arg(inBytes).arg(outBytes).arg(omitted));
+        }
+        if (batch.isEmpty()) {
+            if (gapAfterBatch) streams.clear();
+            return;
+        }
     }
+    QElapsedTimer elapsed;
+    elapsed.start();
     QTextCursor cursor(console->document());
     cursor.movePosition(QTextCursor::End);
     auto scroll = console->verticalScrollBar();
     int before = scroll->value();
     cursor.beginEditBlock();
-    for (const Row &r : std::as_const(batch)) {
-        if (cursor.position()) {
-            if (!cursor.atBlockStart()) cursor.insertBlock();
-            cursor.insertBlock();
-        }
-        const bool send = r.direction == "TX" || r.direction == "OUT";
-        const QString action = r.direction == "RAW" ? "RAW" : send ? "SEND" : "RECV";
+    qsizetype budget = 32768;
+    do {
+        const Row &r = batch.constFirst();
         const QColor accent(r.direction == "RX" ? "#74dfbd" : r.direction == "TX" ? "#91bbff" :
                             r.direction == "IN" ? "#c6acff" : r.direction == "OUT" ? "#ffca78" : "#ef938e");
-        const auto preview = r.bytes.left(2048);
-        QString encoding = "HEX";
-        if (!hex->isChecked()) {
-            bool ascii = std::all_of(r.bytes.cbegin(),r.bytes.cend(),[](unsigned char c){ return c < 128; });
-            encoding = ascii ? "ASCII" : "UTF-8";
+        if (!offset) {
+            packetHex = hex->isChecked();
+            packetColor = color->isChecked();
+            insertHeader(cursor,accent);
         }
-        QTextCharFormat meta;
-        meta.setForeground(QColor("#92a4bb"));
-        meta.setProperty(QTextFormat::FontPixelSize,14);
-        if (stamp->isChecked())
-            cursor.insertText(r.time.toString("[yyyy-MM-dd HH:mm:ss.zzz]"),meta);
-        cursor.insertText("# ",meta);
-        QTextCharFormat highlight = meta;
-        highlight.setForeground(accent);
-        cursor.insertText(action,highlight);
-        cursor.insertText(QString(" %1/%2 %3 ").arg(encoding).arg(r.bytes.size()).arg(send ? "to" : "from"),meta);
-        cursor.insertText(r.endpoint,highlight);
-        cursor.insertText(send ? " >>>" : " <<<",meta);
-        cursor.insertBlock();
-        highlight.clearProperty(QTextFormat::FontPixelSize);
-        if (hex->isChecked()) {
-            cursor.insertText(QString::fromLatin1(preview.toHex(' ').toUpper()),highlight);
+        // Bound the cost of laying out unbroken lines without cutting the packet.
+        qsizetype size = std::min<qsizetype>(packetHex ? 4096 : 8192,r.bytes.size()-offset);
+        if (!packetHex && offset+size < r.bytes.size() && r.bytes.at(offset+size-1) == '\r'
+            && r.bytes.at(offset+size) == '\n') ++size;
+        if (offset && !cursor.atBlockStart() && (packetHex || cursor.positionInBlock() >= 8192)) {
+            auto previous = cursor.block();
+            cursor.insertBlock();
+            previous.setUserState(softBreak);
+        }
+        const auto bytes = r.bytes.mid(offset,size);
+        if (packetHex) {
+            QTextCharFormat highlight;
+            highlight.setForeground(accent);
+            auto encoded = bytes.toHex(' ').toUpper();
+            if (offset+size < r.bytes.size()) encoded += ' ';
+            cursor.insertText(QString::fromLatin1(encoded),highlight);
         } else {
             const QString key = r.direction + "/" + r.endpoint;
             auto stream = streams.object(key);
@@ -283,13 +365,19 @@ void Monitor::render()
                 stream = new AnsiColor;
                 streams.insert(key,stream);
             }
-            stream->insert(cursor,preview,color->isChecked(),accent);
-            if (r.bytes.size() > preview.size()) streams.remove(key);
+            stream->insert(cursor,bytes,packetColor,accent);
         }
-        if (r.bytes.size() > preview.size())
-            cursor.insertText(QString(" … [%1 B]").arg(r.bytes.size()),meta);
-    }
+        budget -= size;
+        offset += size;
+        if (offset == r.bytes.size()) {
+            offset = 0;
+            batch.removeFirst();
+            if (std::exchange(resetStreams,false)) streams.clear();
+        }
+    } while (!batch.isEmpty() && budget > 0 && elapsed.elapsed() < 5);
     cursor.endEditBlock();
-    if (gap) streams.clear();
+    trimHistory();
+    if (!batch.isEmpty()) continuation->start(1);
+    else if (gapAfterBatch) streams.clear();
     scroll->setValue(follow->isChecked() ? scroll->maximum() : before);
 }
