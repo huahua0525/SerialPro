@@ -251,8 +251,11 @@ Window::Window(const QString &dataDirectory)
     logFormat->setToolTip("JSONL 结构化记录 · TXT 可读文本 · BIN 按方向保存原始字节");
     serialSettings->addRow("日志格式",logFormat);
     auto route = section(config,Theme::Route,"双向转发");
-    mode = choices({"关闭","串口 ↔ 串口","串口 ↔ TCP 服务端","串口 ↔ TCP 客户端","串口 ↔ UDP"});
-    route->addRow("模式",mode);
+    // The UI names the peer. Persisted indices describe the local Route::Mode.
+    mode = choices({"关闭","串口 ↔ 串口","串口 ↔ TCP 客户端","串口 ↔ TCP 服务端","串口 ↔ UDP"});
+    mode->setItemData(Route::Server,"本机监听端口，等待 TCP 客户端接入",Qt::ToolTipRole);
+    mode->setItemData(Route::Client,"本机主动连接目标 TCP 服务端",Qt::ToolTipRole);
+    route->addRow("转发对端",mode);
     auto other = new QWidget;
     auto serial = new QFormLayout(other);
     serial->setContentsMargins(0,0,0,0);
@@ -267,6 +270,7 @@ Window::Window(const QString &dataDirectory)
     route->addRow("目标地址",host);
     route->addRow("目标端口",remote);
     auto update = [this,route,other](int m) {
+        mode->setToolTip(mode->itemData(m,Qt::ToolTipRole).toString());
         route->setRowVisible(other,m == Route::Serial);
         for (QWidget *w : QList<QWidget*>{bind,local})
             route->setRowVisible(w,m == Route::Server || m == Route::Udp);

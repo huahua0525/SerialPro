@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QLineEdit>
+#include <QLabel>
 #include <QSpinBox>
 #include <QSettings>
 #include <QAbstractEventDispatcher>
@@ -17,6 +18,34 @@
 class WindowTests : public QObject {
     Q_OBJECT
 private slots:
+    void tcpPeerLabels() {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        for (int saved : {2,3}) {
+            QSettings prefs(data.filePath("settings.ini"),QSettings::IniFormat);
+            prefs.setValue("route/mode",saved);
+            prefs.sync();
+            Window window(data.path());
+            window.setAttribute(Qt::WA_DontShowOnScreen);
+            window.show();
+            QComboBox *mode = nullptr;
+            for (auto box : window.findChildren<QComboBox *>())
+                if (box->findText("串口 ↔ UDP") >= 0) mode = box;
+            QVERIFY(mode);
+            QCOMPARE(mode->currentText(),saved == 2 ? QString("串口 ↔ TCP 客户端") : QString("串口 ↔ TCP 服务端"));
+            for (auto role : {Route::Client,Route::Server}) {
+                mode->setCurrentText(role == Route::Client ? "串口 ↔ TCP 服务端" : "串口 ↔ TCP 客户端");
+                QCOMPARE(mode->currentIndex(),int(role));
+                QStringList visible;
+                for (auto label : window.findChildren<QLabel *>())
+                    if (label->isVisible()) visible << label->text();
+                QCOMPARE(visible.contains("绑定 IP"),role == Route::Server);
+                QCOMPARE(visible.contains("本地端口"),role == Route::Server);
+                QCOMPARE(visible.contains("目标地址"),role == Route::Client);
+                QCOMPARE(visible.contains("目标端口"),role == Route::Client);
+            }
+        }
+    }
     void serialRelease() {
         const auto pair = qEnvironmentVariable("SERIALPRO_TEST_PAIR").split(',');
         if (pair.size() != 2) QSKIP("Set SERIALPRO_TEST_PAIR to two dedicated virtual ports");
