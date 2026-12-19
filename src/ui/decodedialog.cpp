@@ -112,7 +112,7 @@ DecodeDialog::DecodeDialog(QWidget *parent, const DecodeSettings &s) : QDialog(p
     suffix = skip("跳过包尾",s.suffix);
     layout->addLayout(bytes);
     auto pages = new QStackedWidget;
-    auto off = label("选择解析方式后，每条匹配的报文下方会显示解析结果。\n原始数据、转发和日志保持不变。","muted");
+    auto off = label("选择解析方式后，悬停在报文的下划线区域可查看解析结果。\n原始数据、转发和日志保持不变。","muted");
     off->setAlignment(Qt::AlignCenter);
     pages->addWidget(off);
     auto fields = new QWidget;

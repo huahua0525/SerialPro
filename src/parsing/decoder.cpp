@@ -11,9 +11,11 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QtEndian>
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace pb = google::protobuf;
 namespace {
@@ -101,6 +103,7 @@ struct Decoder::Data {
     QString error;
     QStringList messages;
     QList<Field> fields;
+    QList<ByteRange> fieldRanges;
     std::unique_ptr<Schema> schema;
 
     void parseRules()
@@ -127,6 +130,17 @@ struct Decoder::Data {
             fields.append({name,type,offset,size,match.captured(5) == "le"});
         }
         if (fields.isEmpty()) error = "请至少定义一个字段";
+        QList<ByteRange> sorted;
+        for (const auto &field : fields) {
+            const qsizetype begin = qsizetype(config.prefix) + field.offset;
+            sorted.append({begin,begin+field.size});
+        }
+        std::sort(sorted.begin(),sorted.end(),[](auto a, auto b) { return a.begin < b.begin; });
+        for (auto span : std::as_const(sorted)) {
+            if (fieldRanges.isEmpty() || span.begin > fieldRanges.last().end)
+                fieldRanges.append(span);
+            else fieldRanges.last().end = std::max(fieldRanges.last().end,span.end);
+        }
     }
 
     void loadSchema()
@@ -173,8 +187,9 @@ bool Decoder::accepts(const QString &direction) const
            (data->config.direction == "*" || data->config.direction == direction);
 }
 
-QString Decoder::decode(const QByteArray &packet) const
+QString Decoder::decode(const QByteArray &packet, QList<ByteRange> *ranges) const
 {
+    if (ranges) ranges->clear();
     const auto &config = data->config;
     if (!data->error.isEmpty()) return "解析失败 · " + data->error;
     if (config.mode == DecodeSettings::Off) return {};
@@ -187,6 +202,7 @@ QString Decoder::decode(const QByteArray &packet) const
                 return QString("解析失败 · %1 超出有效载荷范围（%2 B）").arg(field.name).arg(bytes.size());
             result << field.name+" = "+field.read(bytes);
         }
+        if (ranges) *ranges = data->fieldRanges;
         return "字段  ·  " + result.join("    ");
     }
     if (config.delimited) {
@@ -208,5 +224,9 @@ QString Decoder::decode(const QByteArray &packet) const
     printer.SetUseUtf8StringEscaping(true);
     std::string text;
     if (!printer.PrintToString(*message,&text)) return "解析失败 · 无法格式化消息";
+    if (ranges && !bytes.isEmpty()) {
+        const auto end = packet.size()-config.suffix;
+        ranges->append({end-bytes.size(),end});
+    }
     return config.message+" {\n"+QString::fromStdString(text)+"}";
 }

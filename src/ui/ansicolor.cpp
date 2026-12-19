@@ -56,7 +56,7 @@ void AnsiColor::apply(const QByteArray &parameters)
     }
 }
 
-void AnsiColor::insert(QTextCursor &cursor, const QByteArray &bytes, bool enabled, const QColor &base)
+void AnsiColor::insert(QTextCursor &cursor, const QByteArray &bytes, bool enabled, const QColor &base, bool underline)
 {
     const QByteArray data = pending.isEmpty() ? bytes : pending + bytes;
     pending.clear();
@@ -65,6 +65,7 @@ void AnsiColor::insert(QTextCursor &cursor, const QByteArray &bytes, bool enable
         auto format = enabled ? style : QTextCharFormat();
         if (!format.hasProperty(QTextFormat::ForegroundBrush))
             format.setForeground(base);
+        if (underline) format.setFontUnderline(true);
         QString text = decoder(QByteArrayView(data).sliced(start,length));
         if (!text.isEmpty()) cursor.insertText(text,format);
     };

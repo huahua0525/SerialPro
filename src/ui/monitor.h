@@ -26,11 +26,10 @@ private:
     Preferences *preferences = nullptr;
     QPushButton *decodeButton;
     QObject *decodeJob = nullptr;
-    qsizetype decodedOffset = 0;
     void clearDisplay();
     void trimHistory();
     void insertHeader(QTextCursor &cursor, const QColor &accent);
-    struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; QString decoded; };
+    struct Row { QDateTime time; QString direction; QByteArray bytes; QString endpoint; QString decoded; QList<ByteRange> ranges; };
     std::mutex queueMutex;
     bool paused = false, firstRow = true;
     QList<Row> rows, batch;

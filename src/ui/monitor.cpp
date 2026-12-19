@@ -1,5 +1,6 @@
 #include "monitor.h"
 #include "decodedialog.h"
+#include "decodehover.h"
 #include <QFutureWatcher>
 #include <QtConcurrentRun>
 #include "theme.h"
@@ -20,7 +21,7 @@
 
 namespace {
 constexpr int softBreak = 1;
-class Console : public QPlainTextEdit {
+class Console : public DecodeHover {
 public:
     Console()
     {
@@ -250,7 +251,6 @@ void Monitor::clearDisplay()
     continuation->stop();
     delete decodeJob;
     decodeJob = nullptr;
-    decodedOffset = 0;
     batch.clear();
     offset = removedBlocks = 0;
     gapAfterBatch = resetStreams = false;
@@ -292,7 +292,7 @@ void Monitor::add(const QDateTime &time, const QString &direction, const QByteAr
         QMetaObject::invokeMethod(this,&Monitor::render,Qt::QueuedConnection);
     }
     queued += bytes.size();
-    rows.append({time,direction,bytes,endpoint,{}});
+    rows.append({time,direction,bytes,endpoint,{},{}});
 }
 
 void Monitor::insertHeader(QTextCursor &cursor, const QColor &accent)
@@ -375,7 +375,7 @@ void Monitor::render()
             });
             job->setFuture(QtConcurrent::run([parser=decoder,work=std::move(batch)]() mutable {
                 for (auto &row : work)
-                    if (parser->accepts(row.direction)) row.decoded = parser->decode(row.bytes);
+                    if (parser->accepts(row.direction)) row.decoded = parser->decode(row.bytes,&row.ranges);
                 return std::move(work);
             }));
             return;
@@ -393,7 +393,7 @@ void Monitor::render()
         const Row &r = batch.constFirst();
         const QColor accent(r.direction == "RX" ? "#74dfbd" : r.direction == "TX" ? "#91bbff" :
                             r.direction == "IN" ? "#c6acff" : r.direction == "OUT" ? "#ffca78" : "#ef938e");
-        if (!offset && !decodedOffset) {
+        if (!offset) {
             packetHex = hex->isChecked();
             packetColor = color->isChecked();
             insertHeader(cursor,accent);
@@ -407,45 +407,51 @@ void Monitor::render()
             cursor.insertBlock();
             previous.setUserState(softBreak);
         }
-        if (size) {
-            const auto bytes = r.bytes.mid(offset,size);
-            if (packetHex) {
-                QTextCharFormat highlight;
-                highlight.setForeground(accent);
-                auto encoded = bytes.toHex(' ').toUpper();
-                if (offset+size < r.bytes.size()) encoded += ' ';
-                cursor.insertText(QString::fromLatin1(encoded),highlight);
-            } else {
-                const QString key = r.direction + "/" + r.endpoint;
-                auto stream = streams.object(key);
-                if (!stream) {
-                    stream = new AnsiColor;
-                    streams.insert(key,stream);
-                }
-                stream->insert(cursor,bytes,packetColor,accent);
+        const auto end = offset+size;
+        auto span = std::lower_bound(r.ranges.cbegin(),r.ranges.cend(),offset,
+                                     [](auto range,auto pos) { return range.end <= pos; });
+        AnsiColor *stream = nullptr;
+        if (!packetHex) {
+            const QString key = r.direction + "/" + r.endpoint;
+            stream = streams.object(key);
+            if (!stream) {
+                stream = new AnsiColor;
+                streams.insert(key,stream);
             }
         }
-        budget -= size;
-        offset += size;
-        if (offset == r.bytes.size()) {
-            if (!r.decoded.isEmpty()) {
-                if (!decodedOffset) cursor.insertBlock();
-                else if (cursor.positionInBlock() >= 8192) {
-                    auto previous = cursor.block();
-                    cursor.insertBlock();
-                    previous.setUserState(softBreak);
-                }
+        while (offset < end) {
+            const bool marked = span != r.ranges.cend() && span->begin <= offset;
+            auto next = span == r.ranges.cend() ? end : std::min(end,marked ? span->end : span->begin);
+            if (!packetHex && next < end && r.bytes.at(next-1) == '\r' && r.bytes.at(next) == '\n') ++next;
+            const auto bytes = r.bytes.mid(offset,next-offset);
+            const auto first = cursor.block();
+            if (packetHex) {
                 QTextCharFormat format;
-                format.setForeground(QColor(r.decoded.startsWith("解析失败") ? "#f3b879" : "#81e6c4"));
-                auto count = std::min<qsizetype>(8192,r.decoded.size()-decodedOffset);
-                if (r.decoded.at(decodedOffset+count-1).isHighSurrogate() &&
-                    decodedOffset+count < r.decoded.size()) ++count;
-                cursor.insertText(r.decoded.mid(decodedOffset,count),format);
-                decodedOffset += count;
-                budget -= count;
-                if (decodedOffset < r.decoded.size()) continue;
+                format.setForeground(accent);
+                if (marked) format.setFontUnderline(true);
+                auto encoded = bytes.toHex(' ').toUpper();
+                const bool separate = next < r.bytes.size() && marked && next == span->end;
+                if (next < r.bytes.size() && !separate) encoded += ' ';
+                cursor.insertText(QString::fromLatin1(encoded),format);
+                if (separate) {
+                    format.setFontUnderline(false);
+                    cursor.insertText(" ",format);
+                }
+            } else {
+                stream->insert(cursor,bytes,packetColor,accent,marked);
             }
-            decodedOffset = 0;
+            if (marked) DecodeHover::attach(first,cursor.block(),r.decoded);
+            offset = next;
+            while (span != r.ranges.cend() && span->end <= offset) ++span;
+        }
+        budget -= size;
+        if (offset == r.bytes.size()) {
+            if (r.ranges.isEmpty() && r.decoded.startsWith("解析失败")) {
+                cursor.insertBlock();
+                QTextCharFormat format;
+                format.setForeground(QColor("#f3b879"));
+                cursor.insertText(r.decoded,format);
+            }
             offset = 0;
             batch.removeFirst();
             if (std::exchange(resetStreams,false)) streams.clear();

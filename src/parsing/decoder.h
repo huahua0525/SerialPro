@@ -10,13 +10,17 @@ struct DecodeSettings {
     bool delimited = false;
 };
 
+struct ByteRange {
+    qsizetype begin, end; // Half-open offsets in the original packet.
+};
+
 class Decoder {
 public:
     explicit Decoder(const DecodeSettings &settings);
     ~Decoder();
     QString error() const;
     QStringList messages() const;
-    QString decode(const QByteArray &packet) const;
+    QString decode(const QByteArray &packet, QList<ByteRange> *ranges = nullptr) const;
     bool accepts(const QString &direction) const;
 private:
     struct Data;

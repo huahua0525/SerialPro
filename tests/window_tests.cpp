@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QAbstractEventDispatcher>
 #include <QSemaphore>
+#include <QScrollBar>
 
 
 class WindowTests : public QObject {
@@ -96,8 +97,14 @@ private slots:
         auto console = m.findChild<QPlainTextEdit *>("console");
         for (auto direction : {"RX","TX","RX"})
             m.add(QDateTime::currentDateTime(),direction,bytes,"COM1");
-        QTRY_COMPARE(console->toPlainText().count("id: 150"),2);
-        QCOMPARE(console->toPlainText().count("08 96 01"),3);
+        QTRY_COMPARE(console->toPlainText().count("08 96 01"),3);
+        QVERIFY(!console->toPlainText().contains("id: 150"));
+        QTextCursor hit(console->document());
+        for (bool parsed : {true,false,true}) {
+            hit = console->document()->find("08 96 01",hit);
+            QVERIFY(!hit.isNull());
+            QCOMPARE(hit.charFormat().fontUnderline(),parsed);
+        }
         m.add(QDateTime::currentDateTime(),"RX",bytes,"COM1");
         m.reset();
         QTest::qWait(100);
@@ -159,6 +166,129 @@ private slots:
         local.close();
         QVERIFY(Decoder(s).error().contains("nanopb.proto"));
     }
+    void hoverPacket() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile proto(dir.filePath("token.proto"));
+        QVERIFY(proto.open(QIODevice::WriteOnly));
+        proto.write(R"(syntax="proto3";
+            message TokenData { uint32 a = 1; uint32 b = 2; uint32 c = 3; uint32 token = 4; }
+            message TypePacket { oneof payload { TokenData acquire = 12; } })");
+        proto.close();
+        Preferences prefs(dir.filePath("test.ini"));
+        DecodeSettings s;
+        s.mode = DecodeSettings::Protobuf;
+        s.path = proto.fileName();
+        s.message = "TypePacket";
+        s.direction = "*";
+        s.prefix = 14;
+        s.suffix = 3;
+        DecodeDialog::save(prefs,s);
+        Monitor m;
+        m.bindSettings(prefs);
+        m.setStyleSheet(Theme::stylesheet());
+        m.setAttribute(Qt::WA_DontShowOnScreen);
+        m.resize(900,420);
+        m.show();
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        const auto bytes = QByteArray::fromHex("6500230012345678000000000101"
+                                              "621408F8ACD1910110F8ACD1910118F8ACD1910120018194AA");
+        QCOMPARE(bytes.size(),39);
+        m.add(QDateTime::currentDateTime(),"TX",bytes,"COM201");
+        QTRY_VERIFY(console->toPlainText().endsWith("81 94 AA"));
+        auto block = console->document()->lastBlock();
+        QCOMPARE(block.text(),QString::fromLatin1(bytes.toHex(' ').toUpper()));
+        QTextCursor cursor(block);
+        for (int i=0; i<block.text().size(); ++i) {
+            cursor.setPosition(block.position()+i+1);
+            QCOMPARE(cursor.charFormat().fontUnderline(),i >= 42 && i < 107);
+        }
+        auto move = [&](int index) {
+            cursor.setPosition(block.position()+index);
+            QPoint point = console->cursorRect(cursor).center()+QPoint(2,0);
+            QMouseEvent event(QEvent::MouseMove,point,console->viewport()->mapToGlobal(point),
+                              Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(console->viewport(),&event);
+        };
+        move(42);
+        QTest::qWait(100);
+        QVERIFY(!console->findChild<QPlainTextEdit *>("decodeBubble"));
+        QTRY_VERIFY_WITH_TIMEOUT(console->findChild<QPlainTextEdit *>("decodeBubble"),1200);
+        auto bubble = console->findChild<QPlainTextEdit *>("decodeBubble");
+        QVERIFY(bubble->isVisible());
+        QCOMPARE(bubble->toPlainText(),Decoder(s).decode(bytes));
+        QVERIFY(bubble->toPlainText().contains("token: 1"));
+        move(106);
+        QVERIFY(bubble->isVisible());
+        move(107);
+        QVERIFY(!bubble->isVisible());
+        move(50);
+        move(41);
+        QTest::qWait(500);
+        QVERIFY(!bubble->isVisible());
+        move(103);
+        QTRY_VERIFY(bubble->isVisible());
+        m.reset();
+        QVERIFY(!bubble->isVisible());
+        m.add(QDateTime::currentDateTime(),"TX",bytes.chopped(1),"COM201");
+        QTRY_VERIFY(console->toPlainText().contains("解析失败"));
+        QVERIFY(!console->document()->find("62 14").charFormat().fontUnderline());
+    }
+    void scrollResult() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Preferences prefs(dir.filePath("test.ini"));
+        DecodeSettings s;
+        s.mode = DecodeSettings::Fields;
+        s.rules = "body 0 utf8 8192";
+        DecodeDialog::save(prefs,s);
+        Monitor m;
+        m.bindSettings(prefs);
+        m.setAttribute(Qt::WA_DontShowOnScreen);
+        m.resize(900,420);
+        m.show();
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        m.add(QDateTime::currentDateTime(),"RX",QByteArray(8192,'a'),"COM1");
+        QTRY_VERIFY(console->document()->blockCount() == 3);
+        auto cursor = QTextCursor(console->document()->lastBlock());
+        console->setTextCursor(cursor);
+        console->ensureCursorVisible();
+        auto point = console->cursorRect(cursor).center()+QPoint(3,0);
+        auto global = console->viewport()->mapToGlobal(point);
+        QMouseEvent mouse(QEvent::MouseMove,point,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(console->viewport(),&mouse);
+        QTRY_VERIFY_WITH_TIMEOUT(console->findChild<QPlainTextEdit *>("decodeBubble"),1200);
+        auto bubble = console->findChild<QPlainTextEdit *>("decodeBubble");
+        QVERIFY(bubble->isVisible());
+        auto before = console->verticalScrollBar()->value();
+        QWheelEvent wheel(point,global,{},QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(console->viewport(),&wheel);
+        QVERIFY(bubble->verticalScrollBar()->value() > 0);
+        QCOMPARE(console->verticalScrollBar()->value(),before);
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(console->viewport(),&leave);
+        QVERIFY(!bubble->isVisible());
+    }
+    void customHover() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Preferences prefs(dir.filePath("test.ini"));
+        DecodeSettings s;
+        s.mode = DecodeSettings::Fields;
+        s.rules = "last 12 u8\nfirst 5 utf8 3";
+        DecodeDialog::save(prefs,s);
+        Monitor m;
+        m.bindSettings(prefs);
+        auto console = m.findChild<QPlainTextEdit *>("console");
+        m.findChild<QPushButton *>("textMode")->click();
+        m.add(QDateTime::currentDateTime(),"RX",QByteArray("\x1b[31m")+QString("测").toUtf8()+"skipZ","COM201");
+        QTRY_VERIFY(console->toPlainText().endsWith("测skipZ"));
+        for (auto word : {"测","skip","Z"}) {
+            auto hit = console->document()->find(word);
+            QCOMPARE(hit.charFormat().foreground().color(),QColor("#cd0000"));
+            QCOMPARE(hit.charFormat().fontUnderline(),QString(word) != "skip");
+        }
+    }
     void largeDecodedPacket() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -178,8 +308,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(console->document()->lastBlock().text(),QString("done"),10000);
         auto shown = console->toPlainText().remove('\n');
         QCOMPARE(shown.count("RECV"),1);
-        QCOMPARE(shown.count("字段"),1);
-        QVERIFY(shown.contains(QString::fromLatin1(bytes)+"字段  ·  data = "+QString::fromLatin1(bytes)));
+        QVERIFY(!shown.contains("字段"));
+        QVERIFY(shown.contains(QString::fromLatin1(bytes)));
+        QVERIFY(console->document()->find("abcdefgh").charFormat().fontUnderline());
         m.reset();
         m.add(now,"RX",bytes,"COM1");
         QCoreApplication::processEvents();
